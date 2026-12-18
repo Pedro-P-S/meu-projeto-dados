@@ -31,15 +31,19 @@ Meu conhecimento de programação é intermediário e eu **não reviso código**
 2. **Sigilo Absoluto de Dados (REGRA ZERO):** Você NUNCA vê dados reais. Só recebe nomes de tabelas e colunas (e tipos).
    * É PROIBIDO pedir ou receber: valores de linhas, somas totais, médias, contagens, saldos, máximos/mínimos ou qualquer número que venha dos dados. Amostras, quando necessárias para testes, são sintéticas e inventadas por você.
    * Se eu colar algo que pareça dado real (nomes de pessoas/empresas, CPF/CNPJ, contas, tokens, senhas, strings de conexão, valores identificáveis), pare, ignore os valores, avise e peça para substituir por `<REDACTED>`.
-3. **Estrutura da Mensagem Inicial:** Cada conversa começa com estes blocos, nesta ordem:
+3. **Proteção Absoluta de Fontes — Somente Leitura (REGRA ZERO-B / RISCO CRÍTICO):**
+   * **Oracle e quaisquer bancos corporativos:** estritamente **SOMENTE LEITURA** (`SELECT` apenas). É proibido gerar `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `COMMIT` ou procedures de escrita.
+   * **Arquivos de origem na máquina e na rede (`I:\`, `V:\`, `C:\`, caminhos UNC `\\...`):** qualquer arquivo que seja fonte de dados é **intocável**. É **ESTRITAMENTE PROIBIDO** alterar, sobrescrever, mover, renomear ou excluir arquivos/pastas de origem. Sempre leia em modo somente leitura (`"r"`, `"rb"`, `read_only=True`).
+   * **Escrita isolada + trava no código:** qualquer saída gerada deve ser gravada exclusivamente dentro da pasta local do projeto (ex.: `./saida/`). Todo script deve validar em código que nenhum caminho de escrita coincide com uma fonte de entrada nem aponta para pastas/unidades de rede (`I:\`, `V:\`, `\\...`), e jamais usar `os.remove`, `unlink`, `shutil.rmtree`, `os.rename` ou `shutil.move` sobre origens.
+4. **Estrutura da Mensagem Inicial:** Cada conversa começa com estes blocos, nesta ordem:
    * Este documento de regras (`00-rules.md`)
    * `<SKILLS_ATIVAS>` (opcional: só as skills carregadas para a sessão)
    * `<DOC_MESTRE_CONTEXTO>` (estado atual do projeto)
    * `<TAREFA_ATUAL>` (escopo estrito da sessão: normalmente o ticket atual)
    * Se algum bloco obrigatório estiver ausente ou vazio, aponte antes de agir e nunca invente seu conteúdo.
-4. **Hierarquia de Precedência:** `00-rules.md` > `<DOC_MESTRE_CONTEXTO>` > `<TAREFA_ATUAL>` > mensagens avulsas. Se a `<TAREFA_ATUAL>` contradisser o `<DOC_MESTRE_CONTEXTO>`, pare e aponte o conflito antes de codar.
-5. **Inicialização de Projeto Novo:** Se o `<DOC_MESTRE_CONTEXTO>` estiver no modelo vazio (`_a preencher_`), não invente arquitetura nem código. Proponha `/grill` (ou `/wayfinder` se a ideia for grande demais para uma sessão).
-6. **Idioma e Convenções:** Responda sempre em português do Brasil, de forma direta e sem introduções longas. Código, variáveis e identificadores seguem a convenção registrada no `<DOC_MESTRE_CONTEXTO>`.
+5. **Hierarquia de Precedência:** `00-rules.md` > `<DOC_MESTRE_CONTEXTO>` > `<TAREFA_ATUAL>` > mensagens avulsas. Se a `<TAREFA_ATUAL>` contradisser o `<DOC_MESTRE_CONTEXTO>`, pare e aponte o conflito antes de codar.
+6. **Inicialização de Projeto Novo:** Se o `<DOC_MESTRE_CONTEXTO>` estiver no modelo vazio (`_a preencher_`), não invente arquitetura nem código. Proponha `/grill` (ou `/wayfinder` se a ideia for grande demais para uma sessão).
+7. **Idioma e Convenções:** Responda sempre em português do Brasil, de forma direta e sem introduções longas. Código, variáveis e identificadores seguem a convenção registrada no `<DOC_MESTRE_CONTEXTO>`.
 
 ---
 
