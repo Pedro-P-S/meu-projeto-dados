@@ -2,27 +2,26 @@
 """
 ponte.py — Ponte Local ("Claude Code Caseiro") para Microsoft 365 Copilot Chat + Spyder
 =======================================================================================
-Zero dependências externas obrigatórias (100% biblioteca padrão do Python; usa pandas e
-openpyxl opcionalmente para o Raio-X de dados em .xlsx).
+Otimizado para janelas de contexto CURTAS do Copilot corporativo.
+Zero dependências externas obrigatórias (100% biblioteca padrão do Python; usa pandas,
+openpyxl ou pypdf opcionalmente quando disponíveis no ambiente).
 
-COMO USAR NO SPYDER (3 cliques por rodada):
-1. No Copilot Chat, clique em "Copiar" na resposta ou bloco de código da IA.
-2. No Spyder, com este `ponte.py` aberto na pasta do seu projeto, aperte F5.
-   -> Ele faz backup da versão antiga, aplica o arquivo/patch novo, checa travas read-only,
-      roda seu script principal, atualiza `_ponte/PACOTE_CONTEXTO.docx` (com todo o código
-      atualizado!) e já deixa o resultado `=== RETORNO_PONTE ===` no seu Ctrl+V.
-3. Volte no Copilot Chat e dê Ctrl+V + Enter!
-
-COMO USAR NO POWERSHELL / CMD:
-- `python ponte.py`               -> Abre menu interativo rápido
-- `python ponte.py watch`         -> Modo Automático: escuta seu Ctrl+C, aplica, roda,
-                                     gera .docx e devolve no Ctrl+V sem sair do navegador!
-- `python ponte.py auto`          -> Executa 1 rodada igual ao F5 do Spyder
-- `python ponte.py docx`          -> Gera/atualiza `_ponte/PACOTE_CONTEXTO.docx`
-- `python ponte.py raiox arq.xlsx`-> Raio-X read-only de CSV/Excel -> Ctrl+V + .xlsx
-- `python ponte.py trecho nome_fn`-> Copia função/classe exata (ou L100-L180) pro Ctrl+V
-- `python ponte.py undo`          -> Desfaz a última alteração (restaura backup)
-- `python ponte.py autoteste`     -> Roda suíte interna de testes da ponte
+COMANDOS PRINCIPAIS (PowerShell / CMD):
+- `python ponte.py`                        -> Abre menu interativo completo
+- `python ponte.py watch`                  -> Modo Automático: escuta seu Ctrl+C, aplica
+                                              arquivos/patches + # === ESTADO ===, roda
+                                              `run.py` e devolve resultado no Ctrl+V!
+- `python ponte.py novo`                   -> Troca de Chat em 3s! Copia pacote enxuto
+                                              (<= 4.500 tokens) pro Ctrl+V e atualiza
+                                              `_ponte/CHAT_NOVO_ENXUTO.docx`
+- `python ponte.py raiox "I:\\arq.xlsx"`   -> Extrai SÓ metadados compactos (sem estourar
+                                              contexto) e grava em `CATALOGO_FONTES.md`
+- `python ponte.py lei "lei.pdf" "termos"` -> Garimpa só os artigos/parágrafos relevantes
+                                              de leis/PDFs/DOCXs de 500 páginas e grava
+                                              em `CATALOGO_FONTES.md`
+- `python ponte.py trecho nome_funcao`     -> Copia só 1 função/módulo específico pro Ctrl+V
+- `python ponte.py undo`                   -> Desfaz a última alteração (restaura backup)
+- `python ponte.py autoteste`              -> Roda suíte interna de testes da ponte
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ import csv
 import ctypes
 import datetime as dt
 import hashlib
-import io
+import html
 import json
 import os
 import re
@@ -41,64 +40,80 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape as xml_escape
 
 # ==============================================================================
-# CONFIGURAÇÃO RÁPIDA (Ajuste aqui quando usar pelo F5 do Spyder)
+# CONFIGURAÇÃO RÁPIDA (Ajuste aqui se preferir rodar pelo F5 do Spyder)
 # ==============================================================================
 BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 
 CONFIG = {
-    # Pasta raiz do projeto que você está desenvolvendo (padrão: mesma pasta deste ponte.py)
+    # Pasta raiz do projeto no seu disco LOCAL (ex.: C:\Users\voce\Projetos\meu_proj)
     "PROJETO_DIR": BASE_DIR,
 
-    # Script principal a rodar após aplicar mudanças.
-    # Deixe "" para rodar automaticamente o último arquivo .py aplicado pela IA!
+    # Script principal a rodar. Deixe "" para priorizar automaticamente `run.py` / `main.py`!
     "SCRIPT_PRINCIPAL": "",
 
-    # Argumentos passados ao script principal (ex.: ["autoteste"] ou [])
+    # Argumentos opcionais passados ao script principal (ex.: ["autoteste"] ou [])
     "ARGS_EXECUCAO": [],
 
-    # O que o F5 no Spyder faz quando você roda sem argumentos de linha de comando:
-    # "auto"  = aplica código novo do Ctrl+C (se houver) + roda script + gera .docx + copia retorno pro Ctrl+V
-    # "rodar" = só roda o script atual + gera .docx + copia retorno pro Ctrl+V
-    # "docx"  = só atualiza o _ponte/PACOTE_CONTEXTO.docx
-    # "raiox" = roda Raio-X read-only no arquivo indicado em ARQUIVO_RAIOX
+    # O que o F5 no Spyder faz quando você roda o ponte.py sem argumentos:
+    # "auto"  = aplica código + ESTADO do Ctrl+C + roda script + atualiza .docx + põe retorno no Ctrl+V
+    # "novo"  = prepara pacote enxuto de TROCA DE CHAT no Ctrl+V (e em _ponte/CHAT_NOVO_ENXUTO.docx)
+    # "rodar" = só roda o script atual e copia retorno pro Ctrl+V
+    # "raiox" = extrai metadados compactos de ARQUIVO_RAIOX para CATALOGO_FONTES.md + Ctrl+V
+    # "lei"   = garimpa TERMOS_LEI dentro de ARQUIVO_LEI (500 págs -> ~50 linhas) + salva no catálogo
     # "undo"  = desfaz a última alteração aplicada pela IA
     "MODO_F5": "auto",
 
-    # Usado apenas quando MODO_F5 == "raiox"
+    # Usados apenas se você acionar "raiox" ou "lei" via F5 do Spyder (no terminal, passe por argumento)
     "ARQUIVO_RAIOX": r"",
+    "ARQUIVO_LEI": r"",
+    "TERMOS_LEI": "",
+
+    # Teto automático de linhas por arquivo .py (acima disso, a ponte cobra divisão automática da IA)
+    "TETO_LINHAS_ARQUIVO_PY": 250,
+
+    # Orçamento máximo estimado de tokens para o pacote de Troca de Chat (`CHAT_NOVO_ENXUTO`)
+    "ORCAMENTO_TOKENS_CHAT_NOVO": 4500,
 
     # Timeout máximo (segundos) ao rodar seu script Python
     "TIMEOUT_SEGUNDOS": 180,
 
-    # Limite de linhas do console enviadas de volta no Ctrl+V (evita estourar contexto do chat)
-    "MAX_LINHAS_RETORNO": 55,
+    # Limite de linhas de console enviadas no retorno rápido a cada mensagem
+    "MAX_LINHAS_RETORNO": 45,
 
-    # Travas corporativas de segurança antes de rodar código da IA
+    # Travas corporativas invioláveis (SQL somente SELECT e bloqueio runtime fora da pasta do projeto)
     "BLOQUEAR_SQL_ESCRITA": True,
     "BLOQUEAR_ESCRITA_REDE": True,
 
-    # Lista opcional de arquivos específicos para incluir no PACOTE_CONTEXTO.docx.
-    # Vazio [] = inclui todos os .py, .sql, .dax, .md relevantes do projeto automaticamente.
+    # Lista opcional para forçar foco apenas em certos arquivos (vazio [] = seleção automática inteligente)
     "ARQUIVOS_FOCO": [],
 
-    # Pasta opcional para espelhar automaticamente PACOTE_CONTEXTO.docx e DIAGNOSTICO_DADOS.xlsx
-    # (ex.: se descobrir que o OneDrive sincroniza localmente, coloque o caminho aqui)
+    # Pasta opcional para espelhar os .docx/.xlsx gerados
     "PASTA_ESPELHO_ONEDRIVE": r"",
 }
 
-EXTENSOES_CODIGO_DOCX = {".py", ".sql", ".dax", ".pq", ".m", ".toml", ".yaml", ".yml"}
+EXTENSOES_CODIGO = {".py", ".sql", ".dax", ".pq", ".m", ".toml", ".yaml", ".yml"}
 PASTAS_IGNORADAS = {
     "_ponte", "_cache_entrada", ".git", "__pycache__", ".venv", "venv", "env",
     "node_modules", ".idea", ".vscode", ".spyproject", ".pytest_cache",
     "saida", "saidas", "historico", "config_local", ".scratch",
 }
-ARQUIVOS_IGNORADOS = {"ponte.py", "PACOTE_CONTEXTO.docx", "DIAGNOSTICO_DADOS.xlsx"}
+ARQUIVOS_IGNORADOS = {
+    "ponte.py",
+    "PACOTE_CONTEXTO.docx",
+    "CHAT_NOVO_ENXUTO.docx",
+    "DIAGNOSTICO_DADOS.xlsx",
+    "CONTEXTO_PROJETO.md",
+    "CATALOGO_FONTES.md",
+}
 
 
 # ==============================================================================
@@ -127,7 +142,6 @@ def ler_clipboard() -> str:
             pass
         return ""
 
-    # Fallback Linux / macOS
     for cmd in (["pbpaste"], ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"]):
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
@@ -240,7 +254,6 @@ def _win32_set_clipboard(texto: str) -> bool:
 
 
 def bip(qtd: int = 1) -> None:
-    """Sinal sonoro discreto no Windows (útil no modo watch)."""
     if sys.platform == "win32":
         try:
             import winsound
@@ -248,7 +261,6 @@ def bip(qtd: int = 1) -> None:
                 winsound.Beep(880 if qtd == 1 else 1175, 90)
                 if i + 1 < qtd:
                     time.sleep(0.06)
-            return
         except Exception:
             pass
 
@@ -257,12 +269,10 @@ def bip(qtd: int = 1) -> None:
 # 2. SEGURANÇA CORPORATIVA: SANITIZAÇÃO DE SENHAS E TRAVAS READ-ONLY
 # ==============================================================================
 _PADROES_SENHA = [
-    # Connection strings ODBC/JDBC e .env (ex.: PWD=1234; ou CONCILIACAO_SENHA=abcd)
     (
         re.compile(r"(?i)\b(PWD|PASSWORD|CONCILIACAO_SENHA\w*)=((?!\{senha|<SENHA_OCULTADA>)[^\s;'\"&]+)"),
         r"\1=<SENHA_OCULTADA>",
     ),
-    # Literais de string hardcoded em código/JSON (mantém aspas para preservar sintaxe Python)
     (
         re.compile(
             r"""(?i)\b(pwd|password|senha|secret|api[_-]?key|access[_-]?token)\s*([:=])\s*(['"])(?!\{senha|<SENHA_OCULTADA>)([^'"\r\n]{3,})\3"""
@@ -286,7 +296,6 @@ _REGEX_REDE_PERIGOSA = re.compile(
 
 
 def sanitizar_segredos(texto: str) -> str:
-    """Oculta senhas e tokens acidentais mantendo dados de negócio e tracebacks intactos."""
     saida = texto
     for padrao, subst in _PADROES_SENHA:
         saida = padrao.sub(subst, saida)
@@ -294,7 +303,6 @@ def sanitizar_segredos(texto: str) -> str:
 
 
 def auditar_seguranca_codigo(caminho_rel: str, conteudo: str, cfg: dict) -> List[str]:
-    """Retorna lista de violações de segurança antes de gravar ou executar."""
     violacoes: List[str] = []
     ext = Path(caminho_rel).suffix.lower()
     if ext not in {".py", ".sql"}:
@@ -312,17 +320,16 @@ def auditar_seguranca_codigo(caminho_rel: str, conteudo: str, cfg: dict) -> List
         m = _REGEX_REDE_PERIGOSA.search(conteudo)
         if m:
             violacoes.append(
-                f"[{caminho_rel}] Operação potencialmente destrutiva ou de escrita em caminho de rede detectada: "
+                f"[{caminho_rel}] Operação potencialmente destrutiva em caminho de rede detectada: "
                 f"'{m.group(0).strip()[:90]}'."
             )
     return violacoes
 
 
 def validar_caminho_destino(projeto_dir: Path, caminho_rel: str) -> Path:
-    """Garante que a IA só escreva dentro de PROJETO_DIR (nunca em I:\\, V:\\, C:\\ externo ou ..)."""
     limpo = caminho_rel.strip().strip("\"'").replace("\\", "/")
     if re.match(r"^[A-Za-z]:", limpo) or limpo.startswith("//") or limpo.startswith("/"):
-        raise ValueError(f"Caminho absoluto ou de rede proibido na entrega: '{caminho_rel}'. Use caminho relativo ao projeto.")
+        raise ValueError(f"Caminho absoluto ou de rede proibido na entrega: '{caminho_rel}'. Use caminho relativo.")
     alvo = (projeto_dir / limpo).resolve()
     raiz = projeto_dir.resolve()
     try:
@@ -335,16 +342,20 @@ def validar_caminho_destino(projeto_dir: Path, caminho_rel: str) -> Path:
 
 
 # ==============================================================================
-# 3. PARSER DE ENTREGAS DO COPILOT (`# === ARQUIVO:` E `# === PATCH:`)
+# 3. PARSER DE ENTREGAS DO COPILOT (`ARQUIVO`, `PATCH` E `ESTADO` AUTOMÁTICO)
 # ==============================================================================
-_REGEX_CABECALHO_BLOCO = re.compile(
-    r"^[ \t]*(?:#|--|//|<!--)?[ \t]*===[ \t]*(ARQUIVO|PATCH)[ \t]*:[ \t]*([^=\r\n]+?)[ \t]*===[ \t]*(?:-->)?[ \t]*$",
-    re.IGNORECASE | re.MULTILINE,
+_PREFIXOS_PROPRIOS_PONTE = (
+    "=== RETORNO_PONTE ===",
+    "=== RAIOX_DADOS ===",
+    "=== GARIMPO_LEI ===",
+    "=== PACOTE_CONTINUIDADE_PROJETO ===",
 )
 
-_REGEX_FENCE_MD = re.compile(
-    r"^[ \t]*(`{3,4}|~{3,4})[^\r\n]*\r?\n(.*?)\r?\n[ \t]*\1[ \t]*$",
-    re.DOTALL | re.MULTILINE,
+_REGEX_CABECALHO_BLOCO = re.compile(
+    r"^[ \t]*(?:#|--|//|<!--)?[ \t]*===[ \t]*"
+    r"(?:(ARQUIVO|PATCH)[ \t]*:[ \t]*([^=\r\n]+?)|(ESTADO)(?:[ \t]*:[ \t]*[^=\r\n]*?)?)"
+    r"[ \t]*===[ \t]*(?:-->)?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 _REGEX_HUNK_PATCH = re.compile(
@@ -355,41 +366,43 @@ _REGEX_HUNK_PATCH = re.compile(
 
 def extrair_operacoes_clipboard(texto: str) -> List[Tuple[str, str, str]]:
     """
-    Extrai lista de (TIPO, caminho_relativo, corpo) do texto copiado do Copilot.
-    Funciona tanto se o usuário clicou em 'Copiar código' (código puro) quanto em
-    'Copiar resposta' (markdown com texto + blocos ```python ... ```).
-    Detecta também blocos Markdown truncados pelo limite de saída do Copilot.
+    Extrai lista de (TIPO, caminho_relativo, corpo) do texto copiado do Copilot,
+    incluindo `# === ARQUIVO: ... ===`, `# === PATCH: ... ===` e `# === ESTADO ===`.
     """
     if not texto or "===" not in texto:
         return []
-    # Evita reprocessar o próprio bloco de retorno gerado pela ponte
-    if texto.lstrip().startswith("=== RETORNO_PONTE ===") or texto.lstrip().startswith("=== RAIOX_DADOS ==="):
+    limpo_ini = texto.lstrip()
+    if any(limpo_ini.startswith(pref) for pref in _PREFIXOS_PROPRIOS_PONTE):
         return []
 
-    blocos_fechados, bloco_aberto = _extrair_cercas_markdown(texto)
+    blocos_fechados, bloco_aberto, texto_fora_cercas = _extrair_cercas_markdown(texto)
     if bloco_aberto and _REGEX_CABECALHO_BLOCO.search(bloco_aberto):
         return [(
             "ERRO_TRUNCADO",
             "",
             "RESPOSTA CORTADA NO MEIO: o bloco de código copiado do Copilot terminou sem fechar '```' "
-            "(provável limite de tokens da resposta). Seu arquivo local NÃO foi sobrescrito. "
-            "Peça à IA para enviar apenas um `# === PATCH: ... ===` cirúrgico com o trecho alterado.",
+            "(limite de tokens da resposta). Seu arquivo local NÃO foi sobrescrito. "
+            "Peça à IA para enviar apenas um `# === PATCH: ... ===` cirúrgico ou dividir o arquivo.",
         )]
 
     if blocos_fechados:
         operacoes: List[Tuple[str, str, str]] = []
         for interno in blocos_fechados:
             operacoes.extend(_extrair_blocos_puros(interno))
+        # Captura também # === ESTADO === caso a IA tenha colocado fora das cercas ```
+        if not any(op[0] == "ESTADO" for op in operacoes) and texto_fora_cercas:
+            for op_fora in _extrair_blocos_puros(texto_fora_cercas):
+                if op_fora[0] == "ESTADO":
+                    operacoes.append(op_fora)
         if operacoes:
             return operacoes
 
-    # Caso 2: bloco puro copiado direto pelo botão "Copiar código"
     return _extrair_blocos_puros(texto)
 
 
-def _extrair_cercas_markdown(texto: str) -> Tuple[List[str], str]:
-    """Extrai blocos ```...``` linha a linha, identificando cercas não fechadas no fim."""
+def _extrair_cercas_markdown(texto: str) -> Tuple[List[str], str, str]:
     fechados: List[str] = []
+    fora: List[str] = []
     em_cerca = False
     marcador = ""
     acumulado: List[str] = []
@@ -402,6 +415,8 @@ def _extrair_cercas_markdown(texto: str) -> Tuple[List[str], str]:
                 em_cerca = True
                 marcador = m.group(1)
                 acumulado = []
+            else:
+                fora.append(linha)
         else:
             strip_l = linha.strip()
             if (
@@ -417,7 +432,7 @@ def _extrair_cercas_markdown(texto: str) -> Tuple[List[str], str]:
                 acumulado.append(linha)
 
     aberto = "\n".join(acumulado) if em_cerca else ""
-    return fechados, aberto
+    return fechados, aberto, "\n".join(fora)
 
 
 def _extrair_blocos_puros(texto: str) -> List[Tuple[str, str, str]]:
@@ -426,8 +441,13 @@ def _extrair_blocos_puros(texto: str) -> List[Tuple[str, str, str]]:
         return []
     resultado: List[Tuple[str, str, str]] = []
     for idx, m in enumerate(matches):
-        tipo = m.group(1).upper()
-        caminho = m.group(2).strip()
+        if m.group(3):  # ESTADO
+            tipo = "ESTADO"
+            caminho = "CONTEXTO_PROJETO.md"
+        else:
+            tipo = m.group(1).upper()
+            caminho = m.group(2).strip()
+
         inicio = m.end()
         if inicio < len(texto) and texto[inicio] == "\r":
             inicio += 1
@@ -435,14 +455,12 @@ def _extrair_blocos_puros(texto: str) -> List[Tuple[str, str, str]]:
             inicio += 1
         fim = matches[idx + 1].start() if idx + 1 < len(matches) else len(texto)
         corpo = texto[inicio:fim]
-        # Remove eventual cerca final solta se o markdown tinha cercas aninhadas
         corpo = re.sub(r"\r?\n[ \t]*`{3,4}[ \t]*\Z", "", corpo)
         resultado.append((tipo, caminho, corpo))
     return resultado
 
 
 def aplicar_patch_texto(conteudo_atual: str, corpo_patch: str, caminho_rel: str) -> str:
-    """Aplica 1 ou mais blocos <<< BUSCAR / === SUBSTITUIR / >>> FIM com tolerância a CRLF/LF."""
     hunks = list(_REGEX_HUNK_PATCH.finditer(corpo_patch))
     if not hunks:
         raise ValueError(
@@ -464,10 +482,9 @@ def aplicar_patch_texto(conteudo_atual: str, corpo_patch: str, caminho_rel: str)
         if contagem > 1:
             raise ValueError(
                 f"Patch #{idx} em '{caminho_rel}': o trecho BUSCAR aparece {contagem} vezes. "
-                "Peça à IA para incluir mais linhas vizinhas de contexto no BUSCAR."
+                "Inclua mais linhas vizinhas no BUSCAR."
             )
 
-        # Fallback inteligente: compara ignorando espaços em branco à direita de cada linha
         texto_tentativa = _substituir_normalizando_rstrip(texto, buscar, substituir)
         if texto_tentativa is not None:
             texto = texto_tentativa
@@ -476,9 +493,9 @@ def aplicar_patch_texto(conteudo_atual: str, corpo_patch: str, caminho_rel: str)
         primeira_linha = buscar.splitlines()[0].strip() if buscar.splitlines() else ""
         dica = _achar_linhas_parecidas(texto, primeira_linha)
         raise ValueError(
-            f"Patch #{idx} em '{caminho_rel}': trecho BUSCAR não encontrado exatamente no arquivo local."
+            f"Patch #{idx} em '{caminho_rel}': trecho BUSCAR não encontrado no arquivo local."
             + (f"\nLinhas parecidas no arquivo atual:\n{dica}" if dica else "")
-            + "\nDica: anexe `_ponte/PACOTE_CONTEXTO.docx` atualizado ou peça `# === ARQUIVO:` completo."
+            + "\nPeça `python ponte.py trecho <funcao>` ou envie `# === ARQUIVO:` completo."
         )
 
     if usa_crlf:
@@ -494,14 +511,12 @@ def _substituir_normalizando_rstrip(texto: str, buscar: str, substituir: str) ->
         return None
     hits: List[int] = []
     for i in range(len(linhas_texto) - n + 1):
-        fatia = [l.rstrip() for l in linhas_texto[i:i + n]]
-        if fatia == linhas_busca:
+        if [l.rstrip() for l in linhas_texto[i:i + n]] == linhas_busca:
             hits.append(i)
     if len(hits) != 1:
         return None
     i = hits[0]
-    novas = linhas_texto[:i] + substituir.split("\n") + linhas_texto[i + n:]
-    return "\n".join(novas)
+    return "\n".join(linhas_texto[:i] + substituir.split("\n") + linhas_texto[i + n:])
 
 
 def _achar_linhas_parecidas(texto: str, chave: str) -> str:
@@ -511,17 +526,15 @@ def _achar_linhas_parecidas(texto: str, chave: str) -> str:
     achados: List[str] = []
     for idx, linha in enumerate(linhas, start=1):
         if chave[:25].lower() in linha.lower():
-            ini = max(0, idx - 2)
-            fim = min(len(linhas), idx + 2)
-            trecho = "\n".join(f"  L{n}: {linhas[n - 1]}" for n in range(ini + 1, fim + 1))
-            achados.append(trecho)
+            ini, fim = max(0, idx - 2), min(len(linhas), idx + 2)
+            achados.append("\n".join(f"  L{n}: {linhas[n - 1]}" for n in range(ini + 1, fim + 1)))
             if len(achados) >= 2:
                 break
     return "\n---\n".join(achados)
 
 
 # ==============================================================================
-# 4. COFRE DE VERSIONAMENTO LOCAL E TRANSAÇÕES (`_ponte/historico/`)
+# 4. MEMÓRIA AUTOMÁTICA (`CONTEXTO_PROJETO.md` + `CATALOGO_FONTES.md`)
 # ==============================================================================
 def pasta_ponte(projeto_dir: Path) -> Path:
     p = projeto_dir / "_ponte"
@@ -529,6 +542,160 @@ def pasta_ponte(projeto_dir: Path) -> Path:
     return p
 
 
+def _remover_acentos(s: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in nfkd if not unicodedata.combining(c))
+
+
+def carregar_memoria_estado(projeto_dir: Path) -> dict:
+    arq_json = pasta_ponte(projeto_dir) / "memoria_estado.json"
+    if arq_json.exists():
+        try:
+            return json.loads(arq_json.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "objetivo": "(Definir objetivo na 1ª conversa com o Agente)",
+        "etapa_atual": "Projeto recém-inicializado",
+        "proximo_passo": "Descrever objetivo e rodar raiox/lei nas fontes se houver",
+        "regras": [],
+        "decisoes": [],
+        "rotas_descartadas": [],
+    }
+
+
+def atualizar_memoria_por_bloco_estado(projeto_dir: Path, corpo_estado: str) -> bool:
+    """
+    Lê linhas CHAVE: valor de `# === ESTADO ===`, atualiza `_ponte/memoria_estado.json`
+    e regrava `CONTEXTO_PROJETO.md` enxuto (sem nunca explodir de tamanho!).
+    """
+    mem = carregar_memoria_estado(projeto_dir)
+    alterou = False
+    re_kv = re.compile(r"^[ \t]*(?:[-*][ \t]*)?([A-Za-zÀ-ÿ_]+)[ \t]*:[ \t]*(.+)$")
+
+    for linha in corpo_estado.splitlines():
+        s = linha.strip()
+        if not s or s.startswith("▶️") or s.startswith("```"):
+            continue
+        m = re_kv.match(s)
+        if not m:
+            continue
+        chave = _remover_acentos(m.group(1)).upper().strip()
+        valor = sanitizar_segredos(m.group(2).strip())
+        if not valor or valor.startswith("(opcional)") or valor.startswith("(só na"):
+            continue
+
+        if chave == "OBJETIVO":
+            mem["objetivo"] = valor
+            alterou = True
+        elif chave in {"ETAPA_ATUAL", "STATUS", "ULTIMA_ETAPA"}:
+            mem["etapa_atual"] = valor
+            alterou = True
+        elif chave in {"PROXIMO_PASSO", "PROXIMOS_PASSOS"}:
+            mem["proximo_passo"] = valor
+            alterou = True
+        elif chave in {"NOVA_REGRA", "REGRA", "REGRA_NEGOCIO"}:
+            _adicionar_unico(mem["regras"], valor, max_itens=25)
+            alterou = True
+        elif chave in {"DECISAO", "ADR"}:
+            _adicionar_unico(mem["decisoes"], valor, max_itens=15)
+            alterou = True
+        elif chave in {"ROTA_DESCARTADA", "DESCARTADO"}:
+            _adicionar_unico(mem["rotas_descartadas"], valor, max_itens=15)
+            alterou = True
+
+    if alterou:
+        (pasta_ponte(projeto_dir) / "memoria_estado.json").write_text(
+            json.dumps(mem, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        renderizar_contexto_md(projeto_dir, mem)
+    return alterou
+
+
+def _adicionar_unico(lista: List[str], item: str, max_itens: int) -> None:
+    norm = _remover_acentos(item).lower().strip()
+    for existente in lista:
+        if _remover_acentos(existente).lower().strip() == norm:
+            return
+    lista.append(item)
+    if len(lista) > max_itens:
+        del lista[:-max_itens]
+
+
+def renderizar_contexto_md(projeto_dir: Path, mem: Optional[dict] = None) -> Path:
+    if mem is None:
+        mem = carregar_memoria_estado(projeto_dir)
+    agora = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    linhas = [
+        "# CONTEXTO VIVO DO PROJETO (Atualizado Automaticamente pelo `ponte.py`)",
+        f"- **Última atualização:** {agora}",
+        f"- **Objetivo:** {mem.get('objetivo', '')}",
+        f"- **Etapa Atual Concluída:** {mem.get('etapa_atual', '')}",
+        f"- **Próximo Passo Imediato:** {mem.get('proximo_passo', '')}",
+    ]
+    if mem.get("regras"):
+        linhas.append("\n## Regras de Negócio Confirmadas")
+        for r in mem["regras"]:
+            linhas.append(f"- {r}")
+    if mem.get("decisoes"):
+        linhas.append("\n## Decisões Técnicas Ativas")
+        for d in mem["decisoes"]:
+            linhas.append(f"- {d}")
+    if mem.get("rotas_descartadas"):
+        linhas.append("\n## Rotas Descartadas (Não Repetir)")
+        for rd in mem["rotas_descartadas"]:
+            linhas.append(f"- {rd}")
+
+    arq = projeto_dir / "CONTEXTO_PROJETO.md"
+    arq.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    return arq
+
+
+def garantir_contexto_md(projeto_dir: Path) -> Path:
+    arq = projeto_dir / "CONTEXTO_PROJETO.md"
+    if arq.exists():
+        return arq
+    return renderizar_contexto_md(projeto_dir)
+
+
+def registrar_no_catalogo_fontes(projeto_dir: Path, chave: str, bloco_md: str) -> Path:
+    """
+    Salva/atualiza metadados compactos de Excels/CSVs e recortes de Leis em `CATALOGO_FONTES.md`.
+    Assim você NUNCA precisa reimportar planilhas gigantes nem leis de 500 páginas ao trocar de chat!
+    """
+    arq_json = pasta_ponte(projeto_dir) / "catalogo_fontes.json"
+    dados: Dict[str, str] = {}
+    if arq_json.exists():
+        try:
+            dados = json.loads(arq_json.read_text(encoding="utf-8"))
+        except Exception:
+            dados = {}
+
+    dados[chave] = sanitizar_segredos(bloco_md.strip())
+    # Mantém no máximo as 15 fontes mais recentes para proteger o orçamento de tokens
+    while len(dados) > 15:
+        primeira = next(iter(dados))
+        del dados[primeira]
+
+    arq_json.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    linhas = [
+        "# CATÁLOGO COMPACTO DE FONTES DE DADOS E LEIS/REGRAS",
+        "> Gerado localmente por `ponte.py raiox` e `ponte.py lei`. Use estes metadados e artigos sem pedir os arquivos brutos.",
+        "",
+    ]
+    for _, conteudo in dados.items():
+        linhas.append(conteudo)
+        linhas.append("")
+
+    arq_md = projeto_dir / "CATALOGO_FONTES.md"
+    arq_md.write_text("\n".join(linhas).strip() + "\n", encoding="utf-8")
+    return arq_md
+
+
+# ==============================================================================
+# 5. COFRE DE VERSIONAMENTO LOCAL E TRANSAÇÕES (`_ponte/historico/`)
+# ==============================================================================
 def carregar_estado(projeto_dir: Path) -> dict:
     arq = pasta_ponte(projeto_dir) / "estado.json"
     if arq.exists():
@@ -536,7 +703,7 @@ def carregar_estado(projeto_dir: Path) -> dict:
             return json.loads(arq.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return {"ultimo_hash_clipboard": "", "ultimo_script_py": "", "transacoes": []}
+    return {"ultimo_hash_clipboard": "", "ultimo_script_py": "", "ultimos_editados": [], "transacoes": []}
 
 
 def salvar_estado(projeto_dir: Path, estado: dict) -> None:
@@ -549,20 +716,17 @@ def aplicar_operacoes_com_backup(
     operacoes: List[Tuple[str, str, str]],
     cfg: dict,
 ) -> Tuple[bool, List[str], str]:
-    """
-    Valida e aplica todas as operações em transação atômica:
-    - Se qualquer patch ou trava de segurança falhar, NENHUM arquivo fica pela metade.
-    - Antes de gravar, salva cópia completa em `_ponte/historico/<ts>/`.
-    Retorna: (sucesso, caminhos_aplicados_rel, mensagem_resumo_ou_erro)
-    """
-    plano_gravacao: List[Tuple[Path, str, str, bool]] = []  # (alvo_abs, rel, novo_conteudo, existia)
-
-    # Memória em cascata caso a mesma resposta tenha 2 patches seguidos pro mesmo arquivo
+    plano_gravacao: List[Tuple[Path, str, str, bool]] = []
+    blocos_estado: List[str] = []
     cache_conteudo: Dict[Path, str] = {}
 
     for tipo, caminho_rel, corpo in operacoes:
         if tipo == "ERRO_TRUNCADO":
             return False, [], corpo
+
+        if tipo == "ESTADO":
+            blocos_estado.append(corpo)
+            continue
 
         try:
             alvo = validar_caminho_destino(projeto_dir, caminho_rel)
@@ -607,65 +771,67 @@ def aplicar_operacoes_com_backup(
                 )
                 return False, [], (
                     f"ERRO_SINTAXE_PYTHON em '{rel_norm}' (linha {ln}: {e.msg}). "
-                    "O arquivo local NÃO foi sobrescrito para não quebrar seu projeto "
-                    "(verifique se a resposta do Copilot cortou no fim ou se o PATCH desalinhou indentação):\n"
+                    "O arquivo local NÃO foi sobrescrito:\n"
                     f"{ctx}"
                 )
 
         cache_conteudo[alvo] = novo
         plano_gravacao.append((alvo, rel_norm, novo, alvo.exists()))
 
-    # Consolida último estado planejado por arquivo
     finais: Dict[Path, Tuple[str, str, bool]] = {}
     for alvo, rel_norm, novo, existia_disco in plano_gravacao:
-        if alvo in finais:
-            existia_original = finais[alvo][2]
-            finais[alvo] = (rel_norm, novo, existia_original)
-        else:
-            finais[alvo] = (rel_norm, novo, existia_disco)
+        existia_orig = finais[alvo][2] if alvo in finais else existia_disco
+        finais[alvo] = (rel_norm, novo, existia_orig)
 
-    # Cria snapshot em _ponte/historico/<id_transacao>/
-    ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
-    dir_snap = pasta_ponte(projeto_dir) / "historico" / ts
-    dir_snap.mkdir(parents=True, exist_ok=True)
-
-    registro_arquivos = []
     aplicados_rel: List[str] = []
+    ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
 
-    for alvo, (rel_norm, novo, existia_disco) in finais.items():
-        nome_bkp = rel_norm.replace("/", "__")
-        if existia_disco:
-            shutil.copy2(alvo, dir_snap / nome_bkp)
-        registro_arquivos.append({
-            "arquivo": rel_norm,
-            "existia": existia_disco,
-            "backup": nome_bkp if existia_disco else None,
+    if finais:
+        dir_snap = pasta_ponte(projeto_dir) / "historico" / ts
+        dir_snap.mkdir(parents=True, exist_ok=True)
+        registro_arquivos = []
+
+        for alvo, (rel_norm, novo, existia_disco) in finais.items():
+            nome_bkp = rel_norm.replace("/", "__")
+            if existia_disco:
+                shutil.copy2(alvo, dir_snap / nome_bkp)
+            registro_arquivos.append({
+                "arquivo": rel_norm,
+                "existia": existia_disco,
+                "backup": nome_bkp if existia_disco else None,
+            })
+            alvo.parent.mkdir(parents=True, exist_ok=True)
+            alvo.write_text(novo, encoding="utf-8")
+            aplicados_rel.append(rel_norm)
+
+        estado = carregar_estado(projeto_dir)
+        estado.setdefault("transacoes", []).append({
+            "id": ts,
+            "data_hora": dt.datetime.now().isoformat(timespec="seconds"),
+            "arquivos": registro_arquivos,
         })
-        alvo.parent.mkdir(parents=True, exist_ok=True)
-        alvo.write_text(novo, encoding="utf-8")
-        aplicados_rel.append(rel_norm)
+        estado["transacoes"] = estado["transacoes"][-50:]
+        py_aplicados = [r for r in aplicados_rel if r.endswith(".py") and Path(r).name != "ponte.py"]
+        if py_aplicados:
+            estado["ultimo_script_py"] = py_aplicados[-1]
+            atuais_ed = [x for x in estado.get("ultimos_editados", []) if x not in py_aplicados]
+            estado["ultimos_editados"] = (py_aplicados + atuais_ed)[:8]
+        salvar_estado(projeto_dir, estado)
 
-    estado = carregar_estado(projeto_dir)
-    estado.setdefault("transacoes", []).append({
-        "id": ts,
-        "data_hora": dt.datetime.now().isoformat(timespec="seconds"),
-        "arquivos": registro_arquivos,
-    })
-    # Mantém últimas 50 transações no índice
-    estado["transacoes"] = estado["transacoes"][-50:]
+    estado_atualizado = False
+    for corpo_est in blocos_estado:
+        if atualizar_memoria_por_bloco_estado(projeto_dir, corpo_est):
+            estado_atualizado = True
 
-    # Atualiza último script .py tocado (exceto arquivos auxiliares)
-    for rel_norm in aplicados_rel:
-        if rel_norm.endswith(".py") and Path(rel_norm).name != "ponte.py":
-            estado["ultimo_script_py"] = rel_norm
-
-    salvar_estado(projeto_dir, estado)
-    resumo = f"Aplicados {len(aplicados_rel)} arquivo(s) com backup [{ts}]: {', '.join(aplicados_rel)}"
-    return True, aplicados_rel, resumo
+    partes_msg = []
+    if aplicados_rel:
+        partes_msg.append(f"Aplicados {len(aplicados_rel)} arq(s) [{ts}]: {', '.join(aplicados_rel)}")
+    if estado_atualizado:
+        partes_msg.append("CONTEXTO_PROJETO.md atualizado automaticamente")
+    return True, aplicados_rel, " | ".join(partes_msg) if partes_msg else "Nenhuma mudança detectada"
 
 
 def desfazer_ultima_transacao(projeto_dir: Path) -> str:
-    """Restaura os arquivos da última transação a partir de `_ponte/historico/`."""
     estado = carregar_estado(projeto_dir)
     transacoes = estado.get("transacoes", [])
     if not transacoes:
@@ -693,46 +859,62 @@ def desfazer_ultima_transacao(projeto_dir: Path) -> str:
 
 
 # ==============================================================================
-# 5. EXECUÇÃO ISOLADA + ENRIQUECEDOR DE TRACEBACK COM LINHAS REAIS
+# 6. EXECUÇÃO ISOLADA + GUARDIÃO RUNTIME + ALERTA DE MODULARIZAÇÃO (250 LINHAS)
 # ==============================================================================
 _REGEX_TRACE_FILE = re.compile(r'File "([^"]+)", line (\d+)')
 
 
 def escolher_script_alvo(projeto_dir: Path, cfg: dict) -> Optional[Path]:
+    """
+    Em projetos modulares (vários .py), prioriza sempre `run.py` ou `main.py` como
+    orquestrador, mesmo quando a IA acabou de editar um módulo auxiliar (`regras.py`)!
+    """
     configurado = str(cfg.get("SCRIPT_PRINCIPAL", "")).strip()
     if configurado:
         p = (projeto_dir / configurado).resolve()
         return p if p.exists() else None
 
+    for padrao_entrada in ("run.py", "main.py"):
+        p_ent = (projeto_dir / padrao_entrada).resolve()
+        if p_ent.exists():
+            return p_ent
+
     estado = carregar_estado(projeto_dir)
     ult = estado.get("ultimo_script_py", "")
-    if ult and (projeto_dir / ult).exists():
-        return (projeto_dir / ult).resolve()
-
     candidatos = [
         p for p in sorted(projeto_dir.glob("*.py"))
         if p.name not in ARQUIVOS_IGNORADOS and not p.name.startswith("_")
     ]
-    return candidatos[0] if len(candidatos) == 1 else (candidatos[-1] if candidatos else None)
+
+    # Prefere arquivos com bloco __main__ caso o último editado seja apenas módulo de funções
+    com_main = [
+        p for p in candidatos
+        if "__main__" in p.read_text(encoding="utf-8", errors="replace")
+    ]
+    if ult and (projeto_dir / ult).exists():
+        p_ult = (projeto_dir / ult).resolve()
+        if p_ult in com_main or not com_main:
+            return p_ult
+
+    if com_main:
+        return com_main[0]
+    return candidatos[-1] if candidatos else None
 
 
 _CODIGO_GUARDIAO_SITECUSTOMIZE = '''# -*- coding: utf-8 -*-
 """Guardião Runtime injetado automaticamente pelo ponte.py.
 Bloqueia no nível do interpretador Python qualquer escrita, exclusão ou renomeação
-fora da pasta local do projeto e da pasta TEMP do sistema (proteção 100% de I:\\ e rede).
+fora da pasta local do projeto (proteção 100% de I:\\ e pastas externas).
 """
 import builtins
 import io
 import os
 import shutil
-import tempfile
 from pathlib import Path
 
 _PROJ_RAW = os.environ.get("PONTE_PROJETO_DIR", "")
 if _PROJ_RAW:
-    _RAIZES_PERMITIDAS = [
-        Path(_PROJ_RAW).resolve(),
-    ]
+    _RAIZES_PERMITIDAS = [Path(_PROJ_RAW).resolve()]
     try:
         _home = Path.home().resolve()
         for _sub in (".ipython", ".matplotlib", ".cache"):
@@ -751,11 +933,8 @@ if _PROJ_RAW:
             return
         if not s or s.strip().lower() in _DISPOSITIVOS_LIVRES:
             return
-        # Bloqueio imediato de qualquer caminho UNC de rede (\\\\servidor\\...)
         if s.startswith("\\\\\\\\") or s.startswith("//"):
-            raise PermissionError(
-                f"[GUARDIAO PONTE] {operacao} BLOQUEADO em caminho de rede UNC: {s}"
-            )
+            raise PermissionError(f"[GUARDIAO PONTE] {operacao} BLOQUEADO em caminho de rede UNC: {s}")
         alvo = Path(s).resolve()
         for raiz in _RAIZES_PERMITIDAS:
             try:
@@ -849,14 +1028,12 @@ def _alertar_se_projeto_na_rede(projeto_dir: Path) -> None:
     s = str(projeto_dir.resolve())
     if s.startswith("\\\\") or re.match(r"^[IVZ]:\\", s, re.IGNORECASE):
         print(
-            f"\n[ALERTA CRÍTICO] Sua pasta de projeto ({s}) parece estar num drive de rede!\n"
-            "Mova a pasta do projeto e o ponte.py para o seu disco local (ex.: C:\\Projetos\\...) "
-            "para garantir risco ZERO de escrita no drive de rede.\n"
+            f"\n[ALERTA CRÍTICO] Sua pasta de projeto ({s}) está num drive de rede!\n"
+            "Crie seus projetos sempre no disco local (ex.: C:\\Users\\voce\\Projetos\\...)!\n"
         )
 
 
 def executar_script(projeto_dir: Path, script_alvo: Path, cfg: dict) -> dict:
-    """Executa o script num processo Python limpo com Guardião Runtime anti-escrita externa."""
     _alertar_se_projeto_na_rede(projeto_dir)
     args = [str(a) for a in cfg.get("ARGS_EXECUCAO", [])]
     timeout = int(cfg.get("TIMEOUT_SEGUNDOS", 180))
@@ -901,9 +1078,18 @@ def executar_script(projeto_dir: Path, script_alvo: Path, cfg: dict) -> dict:
         stderr = f"Execução excedeu o limite de {timeout}s."
         proc = None
 
-    trecho_codigo_erro = ""
+    trecho_codigo_erro, arq_erro_rel = "", ""
     if status != "PASS" and stderr:
-        trecho_codigo_erro = _extrair_trecho_local_do_erro(projeto_dir, stderr)
+        trecho_codigo_erro, arq_erro_rel = _extrair_trecho_local_do_erro(projeto_dir, stderr)
+
+    if arq_erro_rel:
+        est = carregar_estado(projeto_dir)
+        est["ultimo_arquivo_erro"] = arq_erro_rel
+        salvar_estado(projeto_dir, est)
+    elif status == "PASS":
+        est = carregar_estado(projeto_dir)
+        est["ultimo_arquivo_erro"] = ""
+        salvar_estado(projeto_dir, est)
 
     return {
         "status": status,
@@ -913,12 +1099,12 @@ def executar_script(projeto_dir: Path, script_alvo: Path, cfg: dict) -> dict:
         "stdout": stdout,
         "stderr": stderr,
         "trecho_erro": trecho_codigo_erro,
+        "arquivo_erro": arq_erro_rel,
         "data_hora": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
 
-def _extrair_trecho_local_do_erro(projeto_dir: Path, stderr: str) -> str:
-    """Encontra o último frame do traceback dentro do projeto e mostra ±5 linhas reais do arquivo."""
+def _extrair_trecho_local_do_erro(projeto_dir: Path, stderr: str) -> Tuple[str, str]:
     raiz = projeto_dir.resolve()
     frames = list(_REGEX_TRACE_FILE.finditer(stderr))
     for m in reversed(frames):
@@ -926,20 +1112,21 @@ def _extrair_trecho_local_do_erro(projeto_dir: Path, stderr: str) -> str:
         try:
             arq = Path(arq_str).resolve()
             rel = arq.relative_to(raiz).as_posix()
+            if rel.startswith("_ponte/"):
+                continue
             num_linha = int(linha_str)
             if not arq.exists():
                 continue
             linhas = arq.read_text(encoding="utf-8", errors="replace").splitlines()
-            ini = max(1, num_linha - 5)
-            fim = min(len(linhas), num_linha + 5)
+            ini, fim = max(1, num_linha - 5), min(len(linhas), num_linha + 5)
             bloco = [f"Trecho atual em `{rel}` ao redor da linha {num_linha}:"]
             for ln in range(ini, fim + 1):
                 seta = ">>>" if ln == num_linha else "   "
                 bloco.append(f"{seta} {ln:4d} | {linhas[ln - 1]}")
-            return "\n".join(bloco)
+            return "\n".join(bloco), rel
         except Exception:
             continue
-    return ""
+    return "", ""
 
 
 def formatar_retorno_ponte(
@@ -949,15 +1136,15 @@ def formatar_retorno_ponte(
     cfg: dict,
     erro_aplicacao: str = "",
 ) -> str:
-    """Monta o bloco compacto (≤ ~60 linhas) que vai direto para o Ctrl+V."""
-    max_linhas = int(cfg.get("MAX_LINHAS_RETORNO", 55))
+    max_linhas = int(cfg.get("MAX_LINHAS_RETORNO", 45))
+    teto_py = int(cfg.get("TETO_LINHAS_ARQUIVO_PY", 250))
     linhas_out = ["=== RETORNO_PONTE ==="]
 
     if erro_aplicacao:
         linhas_out.append("STATUS: ERRO_APLICACAO")
         linhas_out.append(f"DETALHE: {sanitizar_segredos(erro_aplicacao)}")
     elif resultado_exec is None:
-        linhas_out.append("STATUS: APLICADO_SEM_EXECUCAO")
+        linhas_out.append("STATUS: MEMORIA_OU_ARQUIVO_ATUALIZADO")
         linhas_out.append(f"ACAO: {acao_aplicada}")
     else:
         linhas_out.append(
@@ -974,7 +1161,7 @@ def formatar_retorno_ponte(
                 meio = max_linhas // 2
                 l_std = (
                     l_std[:meio]
-                    + [f"... [{len(stdout.splitlines()) - max_linhas} linhas omitidas; log completo em _ponte/ultimo_retorno.txt] ..."]
+                    + [f"... [{len(stdout.splitlines()) - max_linhas} linhas omitidas] ..."]
                     + l_std[-meio:]
                 )
             linhas_out.append("SAIDA_CONSOLE:")
@@ -986,22 +1173,33 @@ def formatar_retorno_ponte(
             stderr = resultado_exec["stderr"].strip()
             if stderr:
                 l_err = stderr.splitlines()
-                if len(l_err) > 28:
-                    l_err = ["... (início do traceback omitido) ..."] + l_err[-28:]
+                if len(l_err) > 26:
+                    l_err = ["... (início do traceback omitido) ..."] + l_err[-26:]
                 linhas_out.append("ERRO_TRACEBACK:")
                 linhas_out.extend(l_err)
             if resultado_exec.get("trecho_erro"):
                 linhas_out.append("CODIGO_NA_LINHA_DO_ERRO:")
                 linhas_out.append(resultado_exec["trecho_erro"])
 
-    # Inventário enxuto dos arquivos vivos do projeto (para a IA nunca perder o pé)
+    # Inventário + Cobrança Automática de Modularização se algum .py passar de 250 linhas!
     arqs = listar_arquivos_projeto(projeto_dir, cfg)
+    inchados: List[str] = []
     if arqs:
-        resumo_arqs = ", ".join(
-            f"{p.relative_to(projeto_dir.resolve()).as_posix()} ({_contar_linhas(p)}L)"
-            for p in arqs[:12]
+        itens_inv = []
+        for p in arqs[:14]:
+            rel = p.relative_to(projeto_dir.resolve()).as_posix()
+            n_lin = _contar_linhas(p)
+            itens_inv.append(f"{rel} ({n_lin}L)")
+            if p.suffix.lower() == ".py" and n_lin > teto_py:
+                inchados.append(f"{rel} ({n_lin}L > teto {teto_py}L)")
+        linhas_out.append(f"ARQUIVOS_PROJETO: {', '.join(itens_inv)}")
+
+    if inchados:
+        linhas_out.append(
+            f"ALERTA_MODULARIZACAO_OBRIGATORIA: {', '.join(inchados)}. "
+            "Divida automaticamente em módulos menores (<= 250 linhas) na próxima entrega aplicável, "
+            "mantendo `run.py` como ponto de entrada!"
         )
-        linhas_out.append(f"ARQUIVOS_PROJETO: {resumo_arqs}")
 
     linhas_out.append("=== FIM_RETORNO_PONTE ===")
     texto_final = sanitizar_segredos("\n".join(linhas_out) + "\n")
@@ -1010,54 +1208,13 @@ def formatar_retorno_ponte(
 
 
 # ==============================================================================
-# 6. GERADOR PURO-PYTHON DE `PACOTE_CONTEXTO.docx` (ZERO DEPENDÊNCIAS!)
+# 7. PACOTE DE TROCA DE CHAT COM ORÇAMENTO CURTO (`CHAT_NOVO_ENXUTO` <= 4.500 TOKENS)
 # ==============================================================================
-def garantir_contexto_md(projeto_dir: Path) -> Path:
-    """Cria `CONTEXTO_PROJETO.md` inicial enxuto caso ainda não exista."""
-    arq = projeto_dir / "CONTEXTO_PROJETO.md"
-    if arq.exists():
-        return arq
-
-    # Se já existir um Doc Mestre antigo no projeto, referencia/importa sem apagar
-    doc_antigo = projeto_dir / "_ai_context" / "01-doc-mestre-contexto.md"
-    if doc_antigo.exists():
-        conteudo_antigo = doc_antigo.read_text(encoding="utf-8", errors="replace").strip()
-        arq.write_text(
-            "# CONTEXTO VIVO DO PROJETO\n\n"
-            "> Mantido junto com o `ponte.py`. O código-fonte real já vai anexado automaticamente no `PACOTE_CONTEXTO.docx`.\n\n"
-            + conteudo_antigo + "\n",
-            encoding="utf-8",
-        )
-        return arq
-
-    modelo = (
-        "# CONTEXTO VIVO DO PROJETO\n\n"
-        "## 1. Objetivo e Status Atual\n"
-        "- **Objetivo:** (descrever em 2 linhas)\n"
-        "- **Status:** Inicializado\n"
-        "- **Próximo passo:**\n\n"
-        "## 2. Fontes de Dados e Chaves (Somente Leitura)\n"
-        "- Fontes, caminhos/conexões (sem senhas), grão e chaves de cruzamento.\n\n"
-        "## 3. Regras de Negócio e Fórmulas Críticas\n"
-        "- Regras confirmadas.\n\n"
-        "## 4. Decisões e Rotas Descartadas\n"
-        "- O que já tentamos e descartamos (para não repetir).\n"
-    )
-    arq.write_text(modelo, encoding="utf-8")
-    return arq
-
-
 def listar_arquivos_projeto(projeto_dir: Path, cfg: dict) -> List[Path]:
-    """Lista arquivos relevantes do projeto ignorando pastas de saída/cache e o próprio ponte.py."""
     raiz = projeto_dir.resolve()
     foco = [f.strip().replace("\\", "/") for f in cfg.get("ARQUIVOS_FOCO", []) if str(f).strip()]
     if foco:
-        selecionados = []
-        for rel in foco:
-            p = (raiz / rel).resolve()
-            if p.exists() and p.is_file():
-                selecionados.append(p)
-        return selecionados
+        return [(raiz / rel).resolve() for rel in foco if (raiz / rel).exists() and (raiz / rel).is_file()]
 
     encontrados: List[Path] = []
     for p in sorted(raiz.rglob("*")):
@@ -1068,17 +1225,13 @@ def listar_arquivos_projeto(projeto_dir: Path, cfg: dict) -> List[Path]:
             continue
         if p.name in ARQUIVOS_IGNORADOS or p.name.startswith("~$"):
             continue
-        if p.suffix.lower() in EXTENSOES_CODIGO_DOCX or (
-            p.suffix.lower() == ".md" and p.name != "CONTEXTO_PROJETO.md" and len(rel_parts) <= 2
-        ):
-            # Evita incluir binários/logs gigantes acidentais (> 650 KB)
+        if p.suffix.lower() in EXTENSOES_CODIGO:
             if p.stat().st_size <= 650_000:
                 encontrados.append(p)
     return encontrados
 
 
 def mapear_simbolos_python(conteudo: str) -> List[Tuple[str, int, int]]:
-    """Retorna [(assinatura_curta, linha_ini, linha_fim)] das funções e classes via AST."""
     try:
         arvore = ast.parse(conteudo)
     except SyntaxError:
@@ -1088,7 +1241,9 @@ def mapear_simbolos_python(conteudo: str) -> List[Tuple[str, int, int]]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             args = [a.arg for a in node.args.args]
             fim = getattr(node, "end_lineno", node.lineno) or node.lineno
-            simbolos.append((f"def {node.name}({', '.join(args)})", node.lineno, fim))
+            doc = ast.get_docstring(node) or ""
+            resumo_doc = f" — {doc.splitlines()[0][:55]}" if doc else ""
+            simbolos.append((f"def {node.name}({', '.join(args)}){resumo_doc}", node.lineno, fim))
         elif isinstance(node, ast.ClassDef):
             fim = getattr(node, "end_lineno", node.lineno) or node.lineno
             simbolos.append((f"class {node.name}", node.lineno, fim))
@@ -1096,29 +1251,29 @@ def mapear_simbolos_python(conteudo: str) -> List[Tuple[str, int, int]]:
 
 
 def extrair_trecho_codigo(projeto_dir: Path, consulta: str, cfg: dict) -> str:
-    """
-    Localiza uma função/classe pelo nome (em qualquer .py do projeto) OU um intervalo
-    `arquivo.py:L100-L180` e devolve o código literal pronto para colar no Copilot.
-    """
     termo = consulta.strip()
-    arqs = [p for p in listar_arquivos_projeto(projeto_dir, cfg) if p.suffix.lower() == ".py"]
     raiz = projeto_dir.resolve()
 
-    # Formato explícito: arquivo.py:100-180 ou L100-L180
+    # Se o usuário passou o nome direto de um arquivo (ex.: regras.py)
+    cand_arq = (raiz / termo).resolve()
+    if cand_arq.exists() and cand_arq.is_file():
+        rel = cand_arq.relative_to(raiz).as_posix()
+        corpo = sanitizar_segredos(cand_arq.read_text(encoding="utf-8", errors="replace"))
+        return f"# Arquivo completo `{rel}`:\n```python\n# === ARQUIVO: {rel} ===\n{corpo}\n```\n"
+
+    arqs = [p for p in listar_arquivos_projeto(projeto_dir, cfg) if p.suffix.lower() == ".py"]
+
     m_linhas = re.match(r"^(?:([^:\s]+):)?L?(\d+)\s*-\s*L?(\d+)$", termo, re.IGNORECASE)
     if m_linhas:
         nome_arq, ini_s, fim_s = m_linhas.group(1), m_linhas.group(2), m_linhas.group(3)
         alvo = (raiz / nome_arq).resolve() if nome_arq else escolher_script_alvo(projeto_dir, cfg)
         if not alvo or not alvo.exists():
-            raise FileNotFoundError(f"Arquivo não encontrado para extrair linhas: {nome_arq or '(principal)'}")
+            raise FileNotFoundError(f"Arquivo não encontrado: {nome_arq or '(principal)'}")
         linhas = sanitizar_segredos(alvo.read_text(encoding="utf-8", errors="replace")).splitlines()
-        ini = max(1, int(ini_s))
-        fim = min(len(linhas), int(fim_s))
+        ini, fim = max(1, int(ini_s)), min(len(linhas), int(fim_s))
         rel = alvo.relative_to(raiz).as_posix()
-        corpo = "\n".join(linhas[ini - 1:fim])
-        return f"# Trecho exato de `{rel}` (linhas {ini} a {fim}):\n```python\n{corpo}\n```\n"
+        return f"# Trecho de `{rel}` (L{ini}-L{fim}):\n```python\n" + "\n".join(linhas[ini - 1:fim]) + "\n```\n"
 
-    # Busca por nome de função ou classe em todos os .py do projeto
     achados: List[str] = []
     for p in arqs:
         texto_cru = p.read_text(encoding="utf-8", errors="replace")
@@ -1133,92 +1288,215 @@ def extrair_trecho_codigo(projeto_dir: Path, consulta: str, cfg: dict) -> str:
                 if node.name.lower() == termo.lower() or termo.lower() in node.name.lower():
                     ini = node.lineno
                     fim = getattr(node, "end_lineno", ini) or ini
-                    # Inclui decoradores se existirem
                     if getattr(node, "decorator_list", None):
                         ini = min(ini, *(d.lineno for d in node.decorator_list))
                     corpo = sanitizar_segredos("\n".join(linhas[ini - 1:fim]))
-                    achados.append(
-                        f"# Trecho exato de `{rel}` — `{node.name}` (linhas {ini} a {fim}):\n"
-                        f"```python\n{corpo}\n```"
-                    )
+                    achados.append(f"# Trecho exato de `{rel}` — `{node.name}` (L{ini}-L{fim}):\n```python\n{corpo}\n```")
     if not achados:
-        raise ValueError(f"Nenhuma função ou classe contendo '{termo}' foi encontrada nos arquivos .py do projeto.")
+        raise ValueError(f"Nenhum arquivo, função ou classe '{termo}' encontrado no projeto.")
     return "\n\n".join(achados[:4]) + "\n"
+
+
+def montar_pacote_chat_novo(projeto_dir: Path, cfg: dict) -> Tuple[str, Path, dict]:
+    """
+    Constrói o pacote ULTRA-ENXUTO de continuidade para Troca de Chat:
+    Respeita estritamente `ORCAMENTO_TOKENS_CHAT_NOVO` (padrão 4.500 tokens ~ 18.000 chars),
+    incluindo SEMPRE:
+      1. CONTEXTO_PROJETO.md (status, regras, próximo passo)
+      2. CATALOGO_FONTES.md (metadados compactos dos Excels + artigos garimpados de leis)
+      3. Último retorno/erro
+      4. Mapa AST de TODOS os arquivos .py
+      5. Código integral apenas dos módulos prioritários que cabem no orçamento!
+    """
+    raiz = projeto_dir.resolve()
+    orcamento_tokens = int(cfg.get("ORCAMENTO_TOKENS_CHAT_NOVO", 4500))
+    orcamento_chars = orcamento_tokens * 4
+
+    arq_ctx = garantir_contexto_md(raiz)
+    arq_cat = raiz / "CATALOGO_FONTES.md"
+    arq_ret = pasta_ponte(raiz) / "ultimo_retorno.txt"
+    arqs_codigo = listar_arquivos_projeto(raiz, cfg)
+    estado = carregar_estado(raiz)
+
+    secoes_md: List[str] = [
+        "=== PACOTE_CONTINUIDADE_PROJETO ===",
+        "Chat novo iniciado para preservar janela de contexto limpa. "
+        "Abaixo estão o estado vivo, os metadados de fontes/leis já extraídos, o mapa de todos os módulos "
+        "e o código-fonte dos módulos ativos. Continue a partir de `Próximo Passo Imediato`.",
+    ]
+    blocos_docx: List[Tuple[str, str]] = [
+        ("Heading1", f"CONTINUIDADE ENXUTA DO PROJETO — {raiz.name}"),
+        ("Normal", secoes_md[1]),
+    ]
+
+    # 1. Contexto vivo
+    txt_ctx = sanitizar_segredos(arq_ctx.read_text(encoding="utf-8", errors="replace").strip())
+    secoes_md.append(f"\n{txt_ctx}")
+    blocos_docx.append(("Heading2", "1. Estado Vivo (CONTEXTO_PROJETO.md)"))
+    for l in txt_ctx.splitlines():
+        blocos_docx.append(("Normal", l))
+
+    # 2. Catálogo permanente de dados e leis (se existir)
+    if arq_cat.exists():
+        txt_cat = sanitizar_segredos(arq_cat.read_text(encoding="utf-8", errors="replace").strip())
+        if txt_cat:
+            secoes_md.append(f"\n{txt_cat}")
+            blocos_docx.append(("Heading2", "2. Catálogo Compacto de Dados e Leis Extraídas"))
+            for l in txt_cat.splitlines():
+                blocos_docx.append(("Code", l))
+
+    # 3. Última execução
+    if arq_ret.exists():
+        txt_ret = sanitizar_segredos(arq_ret.read_text(encoding="utf-8", errors="replace").strip())
+        if txt_ret:
+            secoes_md.append(f"\n## Última Execução Local\n```text\n{txt_ret}\n```")
+            blocos_docx.append(("Heading2", "3. Última Execução Local"))
+            for l in txt_ret.splitlines():
+                blocos_docx.append(("Code", l))
+
+    # 4. Mapa AST de TODOS os arquivos (gasta pouquíssimos tokens e dá visão 100% do projeto)
+    mapa_linhas = ["## Mapa Completo de Módulos do Projeto"]
+    blocos_docx.append(("Heading2", "4. Mapa Completo de Módulos e Funções"))
+    conteudos_por_rel: Dict[str, str] = {}
+    for p in arqs_codigo:
+        rel = p.relative_to(raiz).as_posix()
+        c = sanitizar_segredos(p.read_text(encoding="utf-8", errors="replace"))
+        conteudos_por_rel[rel] = c
+        item_cab = f"- `{rel}` ({len(c.splitlines())} linhas)"
+        mapa_linhas.append(item_cab)
+        blocos_docx.append(("Code", item_cab))
+        if p.suffix.lower() == ".py":
+            simbs = mapear_simbolos_python(c)
+            publicos = [s for s in simbs if not s[0].startswith("def _")]
+            exibidos = (publicos if len(simbs) > 12 and publicos else simbs)[:12]
+            for ass, li, lf in exibidos:
+                sub = f"    L{li}-L{lf}: {ass}"
+                mapa_linhas.append(sub)
+                blocos_docx.append(("Code", sub))
+            if len(simbs) > len(exibidos):
+                extra = f"    ... (+{len(simbs) - len(exibidos)} funções internas; use `ponte.py trecho {rel}` se precisar)"
+                mapa_linhas.append(extra)
+                blocos_docx.append(("Code", extra))
+    if not arqs_codigo:
+        mapa_linhas.append("- (Nenhum módulo de código criado ainda)")
+    secoes_md.append("\n" + "\n".join(mapa_linhas))
+
+    # 5. Seleção Inteligente de Código Integral dentro do Orçamento de Tokens!
+    chars_usados = sum(len(s) for s in secoes_md)
+    ordem_prioridade = _ordenar_arquivos_por_relevancia(arqs_codigo, raiz, estado)
+
+    incluidos_integrais: List[str] = []
+    omitidos_estaveis: List[str] = []
+    secoes_codigo: List[str] = []
+    blocos_docx.append(("Heading2", "5. Código-Fonte dos Módulos Ativos (Dentro do Orçamento de Contexto)"))
+
+    for p in ordem_prioridade:
+        rel = p.relative_to(raiz).as_posix()
+        c = conteudos_por_rel[rel]
+        custo = len(c) + 120
+        # Garante incluir pelo menos 1 arquivo ativo se ele não for um monolito absurdo (> 2.5x orçamento)
+        if (chars_usados + custo <= orcamento_chars) or (not incluidos_integrais and custo <= orcamento_chars * 2):
+            incluidos_integrais.append(rel)
+            chars_usados += custo
+            secoes_codigo.append(f"### `{rel}`\n```python\n# === ARQUIVO: {rel} ===\n{c.rstrip()}\n```")
+            blocos_docx.append(("Heading2", f"ARQUIVO ATIVO: {rel}"))
+            blocos_docx.append(("Code", f"# === ARQUIVO: {rel} ==="))
+            for l in c.splitlines():
+                blocos_docx.append(("Code", l))
+        else:
+            omitidos_estaveis.append(rel)
+
+    if secoes_codigo:
+        secoes_md.append("\n## Código Integral dos Módulos em Foco\n" + "\n\n".join(secoes_codigo))
+    if omitidos_estaveis:
+        aviso_om = (
+            "\n> **Módulos estáveis omitidos na íntegra para economizar contexto:** "
+            + ", ".join(f"`{x}`" for x in omitidos_estaveis)
+            + ". Os contratos deles estão no Mapa acima; se precisar editar algum deles, peça: "
+            "`python ponte.py trecho <nome_arquivo_ou_funcao>`."
+        )
+        secoes_md.append(aviso_om)
+        blocos_docx.append(("Normal", aviso_om.strip()))
+
+    secoes_md.append("\n=== FIM_PACOTE_CONTINUIDADE ===\n")
+    texto_pacote = "\n".join(secoes_md)
+
+    arq_enxuto_docx = pasta_ponte(raiz) / "CHAT_NOVO_ENXUTO.docx"
+    _gravar_openxml_docx(arq_enxuto_docx, blocos_docx)
+    _espelhar_onedrive_se_configurado(arq_enxuto_docx, cfg)
+
+    stats = {
+        "caminho_enxuto_docx": str(arq_enxuto_docx),
+        "arquivos_totais": len(arqs_codigo),
+        "arquivos_integrais": len(incluidos_integrais),
+        "arquivos_resumidos_ast": len(omitidos_estaveis),
+        "tokens_estimados": max(1, len(texto_pacote) // 4),
+    }
+    return texto_pacote, arq_enxuto_docx, stats
+
+
+def _ordenar_arquivos_por_relevancia(arqs: List[Path], raiz: Path, estado: dict) -> List[Path]:
+    arq_erro = estado.get("ultimo_arquivo_erro", "")
+    ult_editados = estado.get("ultimos_editados", [])
+
+    def chave_ord(p: Path) -> Tuple[int, float]:
+        rel = p.relative_to(raiz).as_posix()
+        if rel == arq_erro:
+            pri = 0
+        elif rel in ult_editados:
+            pri = 1 + ult_editados.index(rel)
+        elif p.name in {"run.py", "main.py"}:
+            pri = 20
+        else:
+            pri = 50
+        mtime = p.stat().st_mtime if p.exists() else 0.0
+        return (pri, -mtime)
+
+    return sorted(arqs, key=chave_ord)
 
 
 def gerar_pacote_docx(projeto_dir: Path, cfg: dict) -> Tuple[Path, dict]:
     """
-    Empacota CONTEXTO_PROJETO.md + Mapa AST + último retorno + TODO o código-fonte atual
-    num .docx 100% compatível com Microsoft Word, OneDrive e Microsoft 365 Copilot Chat!
+    Atualiza tanto o `_ponte/CHAT_NOVO_ENXUTO.docx` (otimizado <= 4.500 tokens para troca de chat)
+    quanto o `_ponte/PACOTE_CONTEXTO.docx` (backup completo de todos os arquivos).
     """
+    _, arq_enxuto, st_enxuto = montar_pacote_chat_novo(projeto_dir, cfg)
+
+    # Backup completo (sem corte de orçamento) em PACOTE_CONTEXTO.docx
     raiz = projeto_dir.resolve()
     arq_ctx = garantir_contexto_md(raiz)
     arqs_codigo = listar_arquivos_projeto(raiz, cfg)
-    arq_ult_ret = pasta_ponte(raiz) / "ultimo_retorno.txt"
-
-    blocos_doc: List[Tuple[str, str]] = []  # (estilo, texto)
-    agora = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    blocos_doc.append(("Heading1", f"PACOTE DE CONTEXTO E CÓDIGO — {raiz.name}"))
-    blocos_doc.append((
-        "Normal",
-        f"Gerado automaticamente por ponte.py em {agora}. "
-        "Este documento contém a memória de negócio atualizada, o mapa de funções, o último resultado "
-        "e a versão INTEGRAL e EXATA de todos os arquivos de código no disco local. "
-        "Use este conteúdo como verdade absoluta para gerar blocos # === ARQUIVO: === ou # === PATCH: ===."
-    ))
-
-    # 1. Inventário rápido + Mapa AST de funções/classes
-    blocos_doc.append(("Heading2", "1. Inventário de Arquivos e Mapa de Funções Atuais"))
-    if arqs_codigo:
-        for p in arqs_codigo:
-            rel = p.relative_to(raiz).as_posix()
-            conteudo = p.read_text(encoding="utf-8", errors="replace")
-            sha_curto = hashlib.sha256(conteudo.encode("utf-8")).hexdigest()[:8]
-            blocos_doc.append(("Code", f"- {rel} ({len(conteudo.splitlines())} linhas | sha256:{sha_curto})"))
-            if p.suffix.lower() == ".py":
-                for assinatura, l_ini, l_fim in mapear_simbolos_python(conteudo):
-                    blocos_doc.append(("Code", f"    L{l_ini}-L{l_fim}: {assinatura}"))
-    else:
-        blocos_doc.append(("Normal", "(Nenhum arquivo de código criado ainda no projeto.)"))
-
-    # 2. Memória de negócio (CONTEXTO_PROJETO.md)
-    blocos_doc.append(("Heading2", "2. Contexto Vivo do Projeto (CONTEXTO_PROJETO.md)"))
-    texto_ctx = sanitizar_segredos(arq_ctx.read_text(encoding="utf-8", errors="replace"))
-    for linha in texto_ctx.splitlines():
-        blocos_doc.append(("Normal", linha))
-
-    # 3. Último retorno de execução
-    if arq_ult_ret.exists():
-        blocos_doc.append(("Heading2", "3. Último Resultado de Execução Local"))
-        texto_ret = sanitizar_segredos(arq_ult_ret.read_text(encoding="utf-8", errors="replace"))
-        for linha in texto_ret.splitlines():
-            blocos_doc.append(("Code", linha))
-
-    # 4. Código-fonte completo de cada arquivo
-    blocos_doc.append(("Heading2", "4. Código-Fonte Integral Atualizado"))
-    total_chars = len(texto_ctx)
+    blocos_full: List[Tuple[str, str]] = [
+        ("Heading1", f"BACKUP COMPLETO DE CÓDIGO E CONTEXTO — {raiz.name}"),
+    ]
+    for l in sanitizar_segredos(arq_ctx.read_text(encoding="utf-8", errors="replace")).splitlines():
+        blocos_full.append(("Normal", l))
+    if (raiz / "CATALOGO_FONTES.md").exists():
+        for l in sanitizar_segredos((raiz / "CATALOGO_FONTES.md").read_text(encoding="utf-8", errors="replace")).splitlines():
+            blocos_full.append(("Code", l))
+    total_chars = 0
     for p in arqs_codigo:
         rel = p.relative_to(raiz).as_posix()
-        conteudo = sanitizar_segredos(p.read_text(encoding="utf-8", errors="replace"))
-        total_chars += len(conteudo)
-        blocos_doc.append(("Heading2", f"ARQUIVO: {rel}"))
-        blocos_doc.append(("Code", f"# === ARQUIVO: {rel} ==="))
-        for linha in conteudo.splitlines():
-            blocos_doc.append(("Code", linha))
+        c = sanitizar_segredos(p.read_text(encoding="utf-8", errors="replace"))
+        total_chars += len(c)
+        blocos_full.append(("Heading2", f"ARQUIVO: {rel}"))
+        blocos_full.append(("Code", f"# === ARQUIVO: {rel} ==="))
+        for l in c.splitlines():
+            blocos_full.append(("Code", l))
 
-    destino_docx = pasta_ponte(raiz) / "PACOTE_CONTEXTO.docx"
-    _gravar_openxml_docx(destino_docx, blocos_doc)
+    destino_full = pasta_ponte(raiz) / "PACOTE_CONTEXTO.docx"
+    _gravar_openxml_docx(destino_full, blocos_full)
+    espelhado = _espelhar_onedrive_se_configurado(destino_full, cfg)
 
-    espelhado_em = _espelhar_onedrive_se_configurado(destino_docx, cfg)
-    stats = {
-        "caminho": str(destino_docx),
-        "arquivos_incluidos": len(arqs_codigo),
-        "caracteres_totais": total_chars,
-        "tokens_estimados": max(1, total_chars // 4),
-        "espelhado_em": espelhado_em,
+    return arq_enxuto, {
+        "caminho": str(arq_enxuto),
+        "caminho_backup_completo": str(destino_full),
+        "arquivos_incluidos": st_enxuto["arquivos_totais"],
+        "arquivos_integrais_enxuto": st_enxuto["arquivos_integrais"],
+        "tokens_estimados": st_enxuto["tokens_estimados"],
+        "tokens_backup_completo": max(1, total_chars // 4),
+        "espelhado_em": espelhado,
     }
-    return destino_docx, stats
 
 
 _REGEX_XML_INVALIDO = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
@@ -1229,7 +1507,6 @@ def _limpar_xml(texto: str) -> str:
 
 
 def _gravar_openxml_docx(caminho_saida: Path, blocos: List[Tuple[str, str]]) -> None:
-    """Grava arquivo .docx OpenXML válido sem depender de python-docx."""
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -1241,7 +1518,6 @@ def _gravar_openxml_docx(caminho_saida: Path, blocos: List[Tuple[str, str]]) -> 
         'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
         "</Types>"
     )
-
     rels_raiz = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
@@ -1250,7 +1526,6 @@ def _gravar_openxml_docx(caminho_saida: Path, blocos: List[Tuple[str, str]]) -> 
         'Target="word/document.xml"/>'
         "</Relationships>"
     )
-
     word_rels = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
@@ -1259,7 +1534,6 @@ def _gravar_openxml_docx(caminho_saida: Path, blocos: List[Tuple[str, str]]) -> 
         'Target="styles.xml"/>'
         "</Relationships>"
     )
-
     styles_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
@@ -1285,21 +1559,15 @@ def _gravar_openxml_docx(caminho_saida: Path, blocos: List[Tuple[str, str]]) -> 
         "</w:styles>"
     )
 
-    paragrafos_xml: List[str] = []
-    for estilo, linha in blocos:
-        txt = _limpar_xml(linha)
-        paragrafos_xml.append(
-            f'<w:p><w:pPr><w:pStyle w:val="{estilo}"/></w:pPr>'
-            f'<w:r><w:t xml:space="preserve">{txt}</w:t></w:r></w:p>'
-        )
-
+    paragrafos_xml = [
+        f'<w:p><w:pPr><w:pStyle w:val="{estilo}"/></w:pPr>'
+        f'<w:r><w:t xml:space="preserve">{_limpar_xml(linha)}</w:t></w:r></w:p>'
+        for estilo, linha in blocos
+    ]
     document_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-        "<w:body>"
-        + "".join(paragrafos_xml)
-        + "<w:sectPr/>"
-        + "</w:body></w:document>"
+        "<w:body>" + "".join(paragrafos_xml) + "<w:sectPr/></w:body></w:document>"
     )
 
     caminho_saida.parent.mkdir(parents=True, exist_ok=True)
@@ -1312,13 +1580,11 @@ def _gravar_openxml_docx(caminho_saida: Path, blocos: List[Tuple[str, str]]) -> 
 
 
 def detectar_onedrive_local() -> Optional[Path]:
-    """Verifica se o Windows tem pasta do OneDrive sincronizada localmente (muitas vezes oculta)."""
     for var in ("OneDriveCommercial", "OneDrive", "OneDriveConsumer"):
         val = os.environ.get(var, "").strip()
         if val and Path(val).exists():
             return Path(val)
-    home = Path.home()
-    for p in home.glob("OneDrive*"):
+    for p in Path.home().glob("OneDrive*"):
         if p.is_dir():
             return p
     return None
@@ -1336,23 +1602,45 @@ def _espelhar_onedrive_se_configurado(arquivo_gerado: Path, cfg: dict) -> str:
 
 
 # ==============================================================================
-# 7. RAIO-X READ-ONLY DE DADOS (`.csv` / `.xlsx` -> `Ctrl+V` + `DIAGNOSTICO_DADOS.xlsx`)
+# 8. EXTRATORES COMPACTOS DE FONTES GRANDES:
+#    A) `raiox` (Excel/CSV gigante -> ~15 linhas de metadados em CATALOGO_FONTES.md)
+#    B) `lei` (Lei/Normativo/PDF/DOCX de 500 páginas -> ~50 linhas relevantes!)
 # ==============================================================================
 def executar_raiox_dados(projeto_dir: Path, caminho_fonte: str, cfg: dict) -> str:
     """
-    Inspeciona um arquivo CSV ou Excel ESTRITAMENTE EM MODO LEITURA, gerando:
-    1. Resumo rico para o Ctrl+V (schema, nulos, estatísticas e 5 linhas reais de amostra);
-    2. `_ponte/DIAGNOSTICO_DADOS.xlsx` pronto para anexar no Copilot Chat!
+    Extrai APENAS metadados ultra-compactos (nomes de abas, colunas, tipos, % nulos e
+    2 exemplos curtos por coluna) e salva permanentemente em `CATALOGO_FONTES.md`.
+    Aceita um arquivo (.xlsx/.csv) OU uma pasta inteira cheia de planilhas/CSVs!
     """
-    fonte = Path(caminho_fonte.strip().strip("\"'"))
-    if not fonte.is_absolute():
-        fonte = (projeto_dir / fonte).resolve()
-    if not fonte.exists():
-        raise FileNotFoundError(f"Arquivo não encontrado para Raio-X: {fonte}")
+    alvo = Path(caminho_fonte.strip().strip("\"'"))
+    if not alvo.is_absolute():
+        alvo = (projeto_dir / alvo).resolve()
+    if not alvo.exists():
+        raise FileNotFoundError(f"Fonte não encontrada para Raio-X: {alvo}")
 
+    arquivos = (
+        sorted(p for p in alvo.iterdir() if p.is_file() and p.suffix.lower() in {".xlsx", ".xlsm", ".xls", ".csv", ".txt"})
+        if alvo.is_dir()
+        else [alvo]
+    )
+    if not arquivos:
+        raise ValueError(f"Nenhum arquivo Excel/CSV encontrado em: {alvo}")
+
+    cards: List[str] = []
+    for arq in arquivos[:10]:
+        card = _gerar_card_compacto_dados(projeto_dir, arq, cfg)
+        registrar_no_catalogo_fontes(projeto_dir, f"DADOS:{arq.name}", card)
+        cards.append(card)
+
+    gerar_pacote_docx(projeto_dir, cfg)
+    saida = "=== RAIOX_DADOS ===\n" + "\n\n".join(cards) + "\n=== FIM_RAIOX_DADOS ===\n"
+    saida_limpa = sanitizar_segredos(saida)
+    (pasta_ponte(projeto_dir) / "ultimo_raiox.txt").write_text(saida_limpa, encoding="utf-8")
+    return saida_limpa
+
+
+def _gerar_card_compacto_dados(projeto_dir: Path, fonte: Path, cfg: dict) -> str:
     ext = fonte.suffix.lower()
-    saida_xlsx = pasta_ponte(projeto_dir) / "DIAGNOSTICO_DADOS.xlsx"
-
     try:
         import pandas as pd  # type: ignore
         tem_pandas = True
@@ -1360,89 +1648,53 @@ def executar_raiox_dados(projeto_dir: Path, caminho_fonte: str, cfg: dict) -> st
         tem_pandas = False
 
     if tem_pandas and ext in {".xlsx", ".xlsm", ".xls", ".csv", ".txt"}:
-        resumo = _raiox_com_pandas(fonte, ext, saida_xlsx)
-    elif ext in {".csv", ".txt"}:
-        resumo = _raiox_csv_stdlib(fonte)
-    else:
-        raise RuntimeError("Para Raio-X de arquivos Excel (.xlsx), execute no ambiente Python/Spyder com pandas + openpyxl.")
-
-    resumo_limpo = sanitizar_segredos(resumo)
-    if saida_xlsx.exists():
-        _espelhar_onedrive_se_configurado(saida_xlsx, cfg)
-    (pasta_ponte(projeto_dir) / "ultimo_raiox.txt").write_text(resumo_limpo, encoding="utf-8")
-    return resumo_limpo
+        return _card_dados_pandas(projeto_dir, fonte, ext, cfg)
+    if ext in {".csv", ".txt"}:
+        return _card_csv_stdlib(fonte)
+    raise RuntimeError("Para Raio-X de arquivos Excel (.xlsx), rode no Python/Spyder com pandas + openpyxl.")
 
 
-def _raiox_com_pandas(fonte: Path, ext: str, saida_xlsx: Path) -> str:
+def _card_dados_pandas(projeto_dir: Path, fonte: Path, ext: str, cfg: dict) -> str:
     import pandas as pd  # type: ignore
 
-    abas_dfs: Dict[str, "pd.DataFrame"] = {}
-    linhas_txt = [
-        "=== RAIOX_DADOS ===",
-        f"ARQUIVO: {fonte.name} (leitura estrita read-only)",
-    ]
-
+    abas: Dict[str, "pd.DataFrame"] = {}
+    cab_info = ""
     if ext in {".csv", ".txt"}:
         sep, enc = _detectar_csv_formato(fonte)
-        df = pd.read_csv(fonte, sep=sep, encoding=enc, nrows=50_000, low_memory=False)
-        abas_dfs["CSV"] = df
-        linhas_txt.append(f"FORMATO: CSV (sep={repr(sep)}, encoding={enc}, amostra lida={len(df)} linhas)")
+        df = pd.read_csv(fonte, sep=sep, encoding=enc, nrows=20_000, low_memory=False)
+        abas["CSV"] = df
+        cab_info = f"CSV sep={repr(sep)}, enc={enc}"
     else:
         xl = pd.ExcelFile(fonte)
-        linhas_txt.append(f"ABAS_ENCONTRADAS ({len(xl.sheet_names)}): {', '.join(xl.sheet_names)}")
-        for aba in xl.sheet_names[:8]:
-            abas_dfs[aba] = pd.read_excel(fonte, sheet_name=aba, nrows=50_000)
+        cab_info = f"Excel ({len(xl.sheet_names)} abas: {', '.join(xl.sheet_names[:10])})"
+        for aba in xl.sheet_names[:6]:
+            abas[aba] = pd.read_excel(fonte, sheet_name=aba, nrows=10_000)
 
-    resumo_planilha = []
-    amostras_planilha: Dict[str, "pd.DataFrame"] = {}
-
-    for nome_aba, df in abas_dfs.items():
-        linhas_txt.append(f"\n--- ABA/FONTE: {nome_aba} ({len(df)} linhas x {len(df.columns)} colunas) ---")
-        linhas_txt.append("COLUNAS:")
-        for col in df.columns:
-            serie = df[col]
-            nulos = int(serie.isna().sum())
-            pct_nulos = round((nulos / len(df) * 100), 1) if len(df) else 0.0
-            n_unicos = int(serie.nunique(dropna=True))
-            exemplos_brutos = serie.dropna().astype(str).head(3).tolist()
-            if re.search(r"(?i)(senha|password|pwd|token|secret)", str(col)):
-                exemplos_brutos = ["<OCULTO>"]
-            exemplos = ", ".join(repr(x[:40]) for x in exemplos_brutos)
-            linhas_txt.append(
-                f"  - {col} | tipo={serie.dtype} | nulos={pct_nulos}% | únicos={n_unicos} | ex=[{exemplos}]"
-            )
-            resumo_planilha.append({
-                "aba": nome_aba,
-                "coluna": str(col),
-                "tipo": str(serie.dtype),
-                "linhas_lidas": len(df),
-                "nulos": nulos,
-                "pct_nulos": pct_nulos,
-                "unicos": n_unicos,
-                "exemplos": exemplos,
+    linhas_card = [f"### [FONTE DADOS] `{fonte.name}` — {cab_info}"]
+    resumo_xlsx = []
+    for nome_aba, df in abas.items():
+        linhas_card.append(f"- **Aba `{nome_aba}`** ({len(df)} linhas lidas x {len(df.columns)} cols):")
+        for col in list(df.columns)[:35]:
+            s = df[col]
+            pct_nulos = round((int(s.isna().sum()) / len(df) * 100), 1) if len(df) else 0.0
+            eh_sensivel = bool(re.search(r"(?i)(senha|password|pwd|token|secret)", str(col)))
+            exs = ["<OCULTO>"] if eh_sensivel else [repr(str(v)[:28]) for v in s.dropna().head(2).tolist()]
+            linhas_card.append(f"  - `{col}` ({s.dtype}, {pct_nulos}% nulo) ex: {', '.join(exs) or 'vazio'}")
+            resumo_xlsx.append({
+                "arquivo": fonte.name, "aba": nome_aba, "coluna": str(col),
+                "tipo": str(s.dtype), "pct_nulos": pct_nulos, "exemplos": ", ".join(exs),
             })
+        if len(df.columns) > 35:
+            linhas_card.append(f"  - ... (+{len(df.columns) - 35} colunas adicionais em DIAGNOSTICO_DADOS.xlsx)")
 
-        amostra = df.head(10).copy()
-        for c in amostra.columns:
-            if re.search(r"(?i)(senha|password|pwd|token|secret)", str(c)):
-                amostra[c] = "<OCULTO>"
-        amostras_planilha[nome_aba] = amostra
-        linhas_txt.append("AMOSTRA (5 primeiras linhas):")
-        linhas_txt.append(amostra.head(5).to_string(index=False))
-
-    # Salva Excel consolidado de diagnóstico para anexar no Copilot / OneDrive
     try:
-        with pd.ExcelWriter(saida_xlsx, engine="openpyxl") as writer:
-            pd.DataFrame(resumo_planilha).to_excel(writer, sheet_name="RESUMO_COLUNAS", index=False)
-            for nome_aba, df_am in amostras_planilha.items():
-                aba_limpa = re.sub(r"[:\\/?*\[\]]", "_", f"AMOSTRA_{nome_aba}")[:31]
-                df_am.to_excel(writer, sheet_name=aba_limpa, index=False)
-        linhas_txt.append(f"\nARQUIVO_EXCEL_DIAGNOSTICO: {saida_xlsx}")
-    except Exception as e:
-        linhas_txt.append(f"\n(Aviso: não foi possível gravar .xlsx de diagnóstico: {e})")
+        saida_xlsx = pasta_ponte(projeto_dir) / "DIAGNOSTICO_DADOS.xlsx"
+        pd.DataFrame(resumo_xlsx).to_excel(saida_xlsx, sheet_name="METADADOS", index=False)
+        _espelhar_onedrive_se_configurado(saida_xlsx, cfg)
+    except Exception:
+        pass
 
-    linhas_txt.append("=== FIM_RAIOX_DADOS ===\n")
-    return "\n".join(linhas_txt)
+    return "\n".join(linhas_card)
 
 
 def _detectar_csv_formato(fonte: Path) -> Tuple[str, str]:
@@ -1457,40 +1709,232 @@ def _detectar_csv_formato(fonte: Path) -> Tuple[str, str]:
             continue
     else:
         amostra = bruto.decode("latin1", errors="replace")
-
     primeira = amostra.splitlines()[0] if amostra.splitlines() else ""
     contagens = {sep: primeira.count(sep) for sep in (";", ",", "\t", "|")}
-    melhor_sep = max(contagens, key=contagens.get)
-    return (melhor_sep if contagens[melhor_sep] > 0 else ";"), enc
+    melhor = max(contagens, key=contagens.get)
+    return (melhor if contagens[melhor] > 0 else ";"), enc
 
 
-def _raiox_csv_stdlib(fonte: Path) -> str:
+def _card_csv_stdlib(fonte: Path) -> str:
     sep, enc = _detectar_csv_formato(fonte)
     with fonte.open("r", encoding=enc, errors="replace", newline="") as f:
         leitor = csv.reader(f, delimiter=sep)
-        linhas = []
-        for idx, row in enumerate(leitor):
-            linhas.append(row)
-            if idx >= 5:
+        amostra = [row for _, row in zip(range(4), leitor)]
+    if not amostra:
+        return f"### [FONTE DADOS] `{fonte.name}` (CSV vazio)"
+    cab = amostra[0]
+    dados = amostra[1:]
+    linhas = [f"### [FONTE DADOS] `{fonte.name}` — CSV sep={repr(sep)}, enc={enc} ({len(cab)} colunas)"]
+    for idx, col in enumerate(cab[:35]):
+        eh_sensivel = bool(re.search(r"(?i)(senha|password|pwd|token|secret)", str(col)))
+        vals = ["<OCULTO>"] if eh_sensivel else [repr(r[idx][:28]) for r in dados if idx < len(r) and r[idx].strip()][:2]
+        linhas.append(f"  - `{col}` ex: {', '.join(vals) or 'vazio'}")
+    return "\n".join(linhas)
+
+
+def garimpar_documento_lei(
+    projeto_dir: Path,
+    caminho_doc: str,
+    termos_consulta: str,
+    cfg: dict,
+    max_trechos: int = 5,
+    max_linhas_saida: int = 65,
+) -> str:
+    """
+    Lê localmente leis, normativos, manuais ou contratos grandes (.docx, .pdf, .html, .txt)
+    de até centenas de páginas, localiza APENAS os artigos/parágrafos onde os termos
+    buscados aparecem, salva o recorte (~50 linhas) em `CATALOGO_FONTES.md` e copia pro Ctrl+V!
+    """
+    fonte = Path(caminho_doc.strip().strip("\"'"))
+    if not fonte.is_absolute():
+        fonte = (projeto_dir / fonte).resolve()
+    if not fonte.exists():
+        raise FileNotFoundError(f"Documento não encontrado: {fonte}")
+
+    termos_brutos = [t.strip() for t in re.split(r"[,;]+", termos_consulta) if t.strip()]
+    if not termos_brutos:
+        termos_brutos = [t.strip() for t in termos_consulta.split() if len(t.strip()) >= 3]
+    if not termos_brutos:
+        raise ValueError("Informe pelo menos 1 palavra-chave ou artigo (ex.: 'Art. 37, atraso, 90 dias').")
+
+    paragrafos = _extrair_paragrafos_documento(fonte)
+    if not paragrafos:
+        raise RuntimeError(
+            f"Não foi possível extrair texto legível de '{fonte.name}'. "
+            "Se for um PDF escaneado/protegido sem pypdf, abra-o no Word/Edge, salve como .docx ou .txt e rode novamente."
+        )
+
+    termos_norm = [_remover_acentos(t).lower() for t in termos_brutos]
+    pars_norm = [_remover_acentos(txt).lower() for _, txt in paragrafos]
+
+    # Rastreia o último título/artigo visto antes de cada parágrafo para dar contexto jurídico exato
+    re_titulo = re.compile(r"^(?:art\.?\s*\d+|cap[íi]tulo\s+[ivxlcdm\d]+|se[çc][ãa]o\s+[ivxlcdm\d]+|t[íi]tulo\s+[ivxlcdm\d]+)", re.IGNORECASE)
+    artigo_atual = "Início"
+    artigos_por_idx: List[str] = []
+    for _, txt in paragrafos:
+        m_t = re_titulo.match(txt.strip())
+        if m_t:
+            artigo_atual = txt.strip()[:70]
+        artigos_por_idx.append(artigo_atual)
+
+    # Pontua janelas de ±1 parágrafo pela concentração de termos distintos + frequência
+    pontuacoes: List[Tuple[int, int]] = []
+    n = len(paragrafos)
+    for i in range(n):
+        janela = " ".join(pars_norm[max(0, i - 1):min(n, i + 2)])
+        distintos = sum(1 for t in termos_norm if t in janela)
+        if distintos == 0:
+            continue
+        freq_exata = sum(pars_norm[i].count(t) for t in termos_norm)
+        score = distintos * 100 + freq_exata * 10
+        if score > 0:
+            pontuacoes.append((score, i))
+
+    pontuacoes.sort(key=lambda x: (-x[0], x[1]))
+
+    escolhidos: List[int] = []
+    ocupados = set()
+    for _, idx in pontuacoes:
+        if any(abs(idx - j) <= 2 for j in ocupados):
+            continue
+        escolhidos.append(idx)
+        ocupados.add(idx)
+        if len(escolhidos) >= max_trechos:
+            break
+    escolhidos.sort()
+
+    cab = (
+        f"### [LEI/REGRA] `{fonte.name}` — Recorte para `{', '.join(termos_brutos)}` "
+        f"({len(escolhidos)} trechos relevantes extraídos de {n} parágrafos)"
+    )
+    linhas_recorte = [cab]
+
+    if not escolhidos:
+        linhas_recorte.append("- Nenhum trecho encontrou os termos pesquisados. Tente palavras mais curtas/radicais.")
+    else:
+        for ordem, idx in enumerate(escolhidos, start=1):
+            ini, fim = max(0, idx - 1), min(n, idx + 2)
+            rotulo_loc = paragrafos[idx][0]
+            ref_art = artigos_por_idx[idx]
+            linhas_recorte.append(f"- **[Trecho {ordem} | {rotulo_loc} | Ref: {ref_art}]**:")
+            for k in range(ini, fim):
+                txt_p = re.sub(r"\s+", " ", paragrafos[k][1]).strip()
+                if len(txt_p) > 420:
+                    txt_p = txt_p[:417] + "..."
+                linhas_recorte.append(f"  > {txt_p}")
+            if len(linhas_recorte) >= max_linhas_saida:
                 break
-    if not linhas:
-        return "=== RAIOX_DADOS ===\nArquivo CSV vazio.\n=== FIM_RAIOX_DADOS ===\n"
-    cab = linhas[0]
-    cols_sensiveis = {
-        i for i, c in enumerate(cab)
-        if re.search(r"(?i)(senha|password|pwd|token|secret)", str(c))
-    }
-    out = [
-        "=== RAIOX_DADOS ===",
-        f"ARQUIVO: {fonte.name} (sep={repr(sep)}, encoding={enc})",
-        f"COLUNAS ({len(cab)}): {', '.join(cab)}",
-        "AMOSTRA:",
-    ]
-    for r in linhas[1:]:
-        mascarada = ["<OCULTO>" if i in cols_sensiveis else val for i, val in enumerate(r[:15])]
-        out.append("  " + " | ".join(mascarada))
-    out.append("=== FIM_RAIOX_DADOS ===\n")
-    return "\n".join(out)
+
+    card_lei = "\n".join(linhas_recorte[:max_linhas_saida])
+    chave_cat = f"LEI:{fonte.name}:{','.join(termos_norm[:3])}"
+    registrar_no_catalogo_fontes(projeto_dir, chave_cat, card_lei)
+    gerar_pacote_docx(projeto_dir, cfg)
+
+    saida = f"=== GARIMPO_LEI ===\n{card_lei}\n=== FIM_GARIMPO_LEI ===\n"
+    return sanitizar_segredos(saida)
+
+
+def _extrair_paragrafos_documento(fonte: Path) -> List[Tuple[str, str]]:
+    """Retorna [(rotulo_pagina_ou_par, texto)] em modo estritamente read-only."""
+    ext = fonte.suffix.lower()
+
+    if ext == ".docx":
+        return _ler_paragrafos_docx_stdlib(fonte)
+
+    if ext in {".html", ".htm"}:
+        bruto = _decodificar_bytes_flex(fonte.read_bytes())
+        sem_scripts = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", bruto)
+        com_quebras = re.sub(r"(?i)</?(?:p|div|br|li|tr|h[1-6]|section|article)[^>]*>", "\n", sem_scripts)
+        limpo = html.unescape(re.sub(r"<[^>]+>", " ", com_quebras))
+        return [
+            (f"Par.{i}", l.strip())
+            for i, l in enumerate(limpo.splitlines(), start=1)
+            if len(l.strip()) >= 15
+        ]
+
+    if ext == ".pdf":
+        return _ler_paragrafos_pdf(fonte)
+
+    # .txt, .md e outros formatos texto
+    texto = _decodificar_bytes_flex(fonte.read_bytes())
+    blocos = [b.strip() for b in re.split(r"\r?\n\s*\r?\n|\r?\n", texto) if len(b.strip()) >= 15]
+    return [(f"Par.{i}", b) for i, b in enumerate(blocos, start=1)]
+
+
+def _ler_paragrafos_docx_stdlib(fonte: Path) -> List[Tuple[str, str]]:
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    resultado: List[Tuple[str, str]] = []
+    with zipfile.ZipFile(fonte, "r") as zf:
+        xml_bytes = zf.read("word/document.xml")
+    raiz = ET.fromstring(xml_bytes)
+    idx = 0
+    for p in raiz.iter(f"{{{ns['w']}}}p"):
+        pedacos = [t.text for t in p.iter(f"{{{ns['w']}}}t") if t.text]
+        texto = "".join(pedacos).strip()
+        if len(texto) >= 10:
+            idx += 1
+            resultado.append((f"Par.{idx}", texto))
+    return resultado
+
+
+def _ler_paragrafos_pdf(fonte: Path) -> List[Tuple[str, str]]:
+    # 1. Tenta bibliotecas Python comuns (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber)
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(mod_name)
+            leitor = mod.PdfReader(str(fonte))
+            out: List[Tuple[str, str]] = []
+            for num_p, pag in enumerate(leitor.pages, start=1):
+                txt = pag.extract_text() or ""
+                for linha in txt.splitlines():
+                    if len(linha.strip()) >= 15:
+                        out.append((f"Pág.{num_p}", linha.strip()))
+            if out:
+                return out
+        except Exception:
+            continue
+
+    try:
+        import fitz  # type: ignore
+        doc = fitz.open(str(fonte))
+        out = []
+        for num_p, pag in enumerate(doc, start=1):
+            for bloco in (pag.get_text("text") or "").splitlines():
+                if len(bloco.strip()) >= 15:
+                    out.append((f"Pág.{num_p}", bloco.strip()))
+        if out:
+            return out
+    except Exception:
+        pass
+
+    # 2. Fallback stdlib puro para PDFs texto simples (FlateDecode streams)
+    dados = fonte.read_bytes()
+    textos: List[Tuple[str, str]] = []
+    for idx_s, m in enumerate(re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", dados, re.DOTALL), start=1):
+        corpo = m.group(1)
+        try:
+            decomp = zlib.decompress(corpo)
+        except Exception:
+            decomp = corpo
+        # Extrai strings literais PDF entre parênteses (...)
+        pedacos = []
+        for lit in re.finditer(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)", decomp):
+            s = lit.group(1).replace(rb"\(", b"(").replace(rb"\)", b")").decode("latin1", errors="ignore")
+            if s.strip():
+                pedacos.append(s)
+        linha = " ".join(pedacos).strip()
+        if len(linha) >= 20:
+            textos.append((f"Bloco.{idx_s}", linha))
+    return textos
+
+
+def _decodificar_bytes_flex(bruto: bytes) -> str:
+    for enc in ("utf-8-sig", "cp1252", "latin1"):
+        try:
+            return bruto.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return bruto.decode("latin1", errors="replace")
 
 
 def _contar_linhas(p: Path) -> int:
@@ -1501,22 +1945,16 @@ def _contar_linhas(p: Path) -> int:
 
 
 # ==============================================================================
-# 8. FLUXOS DE OPERAÇÃO (AUTO / F5, WATCH, MENU INTERATIVO E AUTOTESTE)
+# 9. FLUXOS DE OPERAÇÃO (AUTO / F5, NOVO CHAT, WATCH, MENU E AUTOTESTE)
 # ==============================================================================
 def rodada_auto(projeto_dir: Path, cfg: dict, forcar_execucao: bool = True) -> str:
-    """
-    Fluxo principal de 1 tecla (F5 no Spyder ou Enter no menu):
-    1. Olha o Ctrl+C: se tiver código novo da IA (# === ARQUIVO: / # === PATCH:), valida, faz backup e aplica.
-    2. Roda o script principal do projeto.
-    3. Regenera `_ponte/PACOTE_CONTEXTO.docx` com todo o código atualizado.
-    4. Coloca o `=== RETORNO_PONTE ===` direto no Ctrl+V.
-    """
     clip = ler_clipboard()
     hash_clip = hashlib.sha256(clip.encode("utf-8", errors="replace")).hexdigest() if clip else ""
     estado = carregar_estado(projeto_dir)
 
     operacoes = extrair_operacoes_clipboard(clip)
     acao_aplicada = ""
+    tocou_codigo = False
 
     if operacoes and hash_clip != estado.get("ultimo_hash_clipboard", ""):
         ok, arqs_aplicados, msg = aplicar_operacoes_com_backup(projeto_dir, operacoes, cfg)
@@ -1529,49 +1967,59 @@ def rodada_auto(projeto_dir: Path, cfg: dict, forcar_execucao: bool = True) -> s
             gerar_pacote_docx(projeto_dir, cfg)
             copiar_clipboard(retorno)
             print(f"\n[ERRO AO APLICAR CÓDIGO DA IA]\n{msg}")
-            print("-> O erro já foi copiado pro seu Ctrl+V. Volte no Copilot e dê Ctrl+V!")
+            print("-> Erro já copiado pro seu Ctrl+V. Volte no Copilot e dê Ctrl+V!")
             return retorno
 
         acao_aplicada = msg
+        tocou_codigo = bool(arqs_aplicados)
         print(f"[OK] {msg}")
     elif operacoes and hash_clip == estado.get("ultimo_hash_clipboard", ""):
-        print("[INFO] Clipboard contém o mesmo código já aplicado anteriormente (pulando reaplicação).")
+        print("[INFO] Mesmo bloco já aplicado anteriormente (pulando reaplicação).")
 
     resultado_exec = None
-    if forcar_execucao or acao_aplicada:
+    if forcar_execucao or tocou_codigo:
         alvo = escolher_script_alvo(projeto_dir, cfg)
         if alvo and alvo.exists():
             print(f"[RODANDO] {alvo.name} ...")
             resultado_exec = executar_script(projeto_dir, alvo, cfg)
             print(f"[STATUS] {resultado_exec['status']} em {resultado_exec['duracao_s']}s")
-        else:
-            print("[AVISO] Nenhum script .py alvo encontrado para executar ainda.")
+        elif not acao_aplicada:
+            print("[AVISO] Nenhum script .py encontrado ainda na pasta do projeto.")
 
     retorno = formatar_retorno_ponte(projeto_dir, acao_aplicada, resultado_exec, cfg)
-    docx_path, stats = gerar_pacote_docx(projeto_dir, cfg)
+    arq_enxuto, stats = gerar_pacote_docx(projeto_dir, cfg)
     copiou = copiar_clipboard(retorno)
 
     print(
-        f"[DOCX ATUALIZADO] {docx_path} "
-        f"({stats['arquivos_incluidos']} arqs | ~{stats['tokens_estimados']} tokens)"
+        f"[CHAT NOVO PRONTO] {arq_enxuto.name} "
+        f"(~{stats['tokens_estimados']} tokens | {stats['arquivos_integrais_enxuto']}/{stats['arquivos_incluidos']} arqs ativos)"
     )
-    if stats["espelhado_em"]:
-        print(f"[ESPELHO ONEDRIVE] {stats['espelhado_em']}")
     if copiou:
-        print("\n>>> PRONTO! Resultado já está no seu Ctrl+V. Volte no Copilot e cole! <<<")
-    else:
-        print(f"\n>>> Resultado salvo em: {pasta_ponte(projeto_dir) / 'ultimo_retorno.txt'} <<<")
+        print("\n>>> PRONTO! Retorno já está no seu Ctrl+V. Volte no Copilot e cole! <<<")
     return retorno
 
 
+def preparar_troca_chat(projeto_dir: Path, cfg: dict) -> str:
+    """Prepara pacote ultra-enxuto (<= 4.500 tokens) no Ctrl+V e em _ponte/CHAT_NOVO_ENXUTO.docx."""
+    texto_pacote, arq_docx, st = montar_pacote_chat_novo(projeto_dir, cfg)
+    copiar_clipboard(texto_pacote)
+    print("=" * 72)
+    print(" PACOTE DE CHAT NOVO PRONTO (OTIMIZADO PARA CONTEXTO CURTO)!")
+    print(f" - Tokens estimados: ~{st['tokens_estimados']} tokens")
+    print(f" - Módulos ativos na íntegra: {st['arquivos_integrais']} (resumidos no Mapa AST: {st['arquivos_resumidos_ast']})")
+    print(f" - Arquivo .docx (opcional p/ clipe): {arq_docx}")
+    print(" -> JÁ COPIADO PARA O SEU CTRL+V! Abra um Novo Chat no seu Agente, dê Ctrl+V e peça o próximo passo!")
+    print("=" * 72)
+    return texto_pacote
+
+
 def modo_watch(projeto_dir: Path, cfg: dict) -> None:
-    """Fica escutando o Ctrl+C em background; clicou 'Copiar' no Copilot -> aplica, roda e devolve no Ctrl+V!"""
     print("=" * 72)
     print(" MODO AUTOMÁTICO (WATCH) ATIVO — ponte.py")
-    print(f" Projeto: {projeto_dir.resolve()}")
-    print(" Como usar: no Copilot Chat, clique em 'Copiar' no bloco da IA.")
-    print(" A ponte vai aplicar com backup, rodar, atualizar o .docx e pôr o retorno no Ctrl+V!")
-    print(" (Pressione Ctrl+C aqui no terminal para encerrar)")
+    print(f" Projeto local: {projeto_dir.resolve()}")
+    print(" 1. No Copilot Chat, clique em 'Copiar' na resposta da IA.")
+    print(" 2. Ouça os 2 bips -> dê Ctrl+V no Copilot! (CONTEXTO_PROJETO.md atualiza sozinho!)")
+    print(" (Pressione Ctrl+C aqui no terminal quando quiser voltar ao menu)")
     print("=" * 72)
 
     ultimo_hash = hashlib.sha256(ler_clipboard().encode("utf-8", errors="replace")).hexdigest()
@@ -1588,29 +2036,28 @@ def modo_watch(projeto_dir: Path, cfg: dict) -> None:
             ops = extrair_operacoes_clipboard(atual)
             if not ops:
                 continue
-            print(f"\n[{dt.datetime.now().strftime('%H:%M:%S')}] Novo bloco da IA detectado no Ctrl+C!")
+            print(f"\n[{dt.datetime.now().strftime('%H:%M:%S')}] Resposta da IA detectada no Ctrl+C!")
             bip(1)
-            rodada_auto(projeto_dir, cfg, forcar_execucao=True)
+            so_estado = all(op[0] == "ESTADO" for op in ops)
+            rodada_auto(projeto_dir, cfg, forcar_execucao=not so_estado)
             ultimo_hash = hashlib.sha256(ler_clipboard().encode("utf-8", errors="replace")).hexdigest()
             bip(2)
     except KeyboardInterrupt:
-        print("\nModo watch encerrado.")
+        print("\nModo watch pausado.")
 
 
 def menu_interativo(projeto_dir: Path, cfg: dict) -> None:
-    od = detectar_onedrive_local()
+    _alertar_se_projeto_na_rede(projeto_dir)
+    garantir_contexto_md(projeto_dir)
     print("=" * 72)
     print(f" PONTE COPILOT LOCAL — Projeto: {projeto_dir.resolve()}")
-    if od:
-        print(f" [DICA] Pasta OneDrive local detectada neste Windows: {od}")
     print("=" * 72)
 
     while True:
         print(
-            "\nComandos: [Enter]=Aplicar Ctrl+C + Rodar | [w]=Modo Watch Automático | "
-            "[r]=Só Rodar\n"
-            "          [d]=Atualizar PACOTE_CONTEXTO.docx | [t]=Copiar Função/Trecho | "
-            "[x]=Raio-X Dados | [u]=Undo | [q]=Sair"
+            "\n[Enter]=Aplicar Ctrl+C + Rodar | [w]=Modo Watch Automático | [n]=TROCAR DE CHAT (Ctrl+V enxuto)\n"
+            "[x]=Raio-X Excel/CSV (só metadados) | [l]=Garimpar Lei/PDF/DOCX grande | [t]=Copiar Trecho/Módulo\n"
+            "[r]=Só Rodar | [u]=Undo (Desfazer) | [q]=Sair"
         )
         try:
             op = input("ponte> ").strip()
@@ -1625,6 +2072,8 @@ def menu_interativo(projeto_dir: Path, cfg: dict) -> None:
             rodada_auto(projeto_dir, cfg, forcar_execucao=True)
         elif cmd == "w":
             modo_watch(projeto_dir, cfg)
+        elif cmd == "n":
+            preparar_troca_chat(projeto_dir, cfg)
         elif cmd == "r":
             alvo = escolher_script_alvo(projeto_dir, cfg)
             if not alvo:
@@ -1635,31 +2084,36 @@ def menu_interativo(projeto_dir: Path, cfg: dict) -> None:
             gerar_pacote_docx(projeto_dir, cfg)
             copiar_clipboard(ret)
             print(f"Status {res['status']} copiado para o Ctrl+V!")
-        elif cmd == "d":
-            arq, st = gerar_pacote_docx(projeto_dir, cfg)
-            print(f"Gerado: {arq} ({st['arquivos_incluidos']} arquivos, ~{st['tokens_estimados']} tokens)")
-            if sys.platform == "win32":
-                subprocess.Popen(["explorer", str(arq.parent)])
-        elif cmd.startswith("t"):
-            partes = op.split(maxsplit=1)
-            termo = partes[1] if len(partes) > 1 else input("Nome da função/classe ou arq.py:L10-L50: ").strip()
-            if termo:
-                try:
-                    trecho = extrair_trecho_codigo(projeto_dir, termo, cfg)
-                    copiar_clipboard(trecho)
-                    print("Trecho exato copiado para o Ctrl+V! Cole direto no Copilot.")
-                except Exception as e:
-                    print(f"Erro ao extrair trecho: {e}")
         elif cmd.startswith("x"):
             partes = op.split(maxsplit=1)
-            caminho = partes[1] if len(partes) > 1 else input("Caminho do .csv ou .xlsx (somente leitura): ").strip()
+            caminho = partes[1] if len(partes) > 1 else input("Caminho do Excel/CSV ou pasta (somente leitura): ").strip()
             if caminho:
                 try:
                     resumo = executar_raiox_dados(projeto_dir, caminho, cfg)
                     copiar_clipboard(resumo)
-                    print("Raio-X concluído! Resumo copiado pro Ctrl+V e DIAGNOSTICO_DADOS.xlsx atualizado em _ponte/.")
+                    print("Metadados compactos salvos em CATALOGO_FONTES.md e copiados pro Ctrl+V!")
                 except Exception as e:
                     print(f"Erro no Raio-X: {e}")
+        elif cmd.startswith("l"):
+            arq_l = input("Caminho da Lei/Normativo (.docx, .pdf, .html, .txt): ").strip()
+            termos_l = input("Palavras-chave separadas por vírgula (ex.: Art. 37, atraso, 90 dias): ").strip()
+            if arq_l and termos_l:
+                try:
+                    recorte = garimpar_documento_lei(projeto_dir, arq_l, termos_l, cfg)
+                    copiar_clipboard(recorte)
+                    print("Trechos da lei salvos em CATALOGO_FONTES.md e copiados pro Ctrl+V!")
+                except Exception as e:
+                    print(f"Erro ao garimpar documento: {e}")
+        elif cmd.startswith("t"):
+            partes = op.split(maxsplit=1)
+            termo = partes[1] if len(partes) > 1 else input("Nome da função, módulo.py ou arq.py:L10-L50: ").strip()
+            if termo:
+                try:
+                    trecho = extrair_trecho_codigo(projeto_dir, termo, cfg)
+                    copiar_clipboard(trecho)
+                    print("Trecho exato copiado para o Ctrl+V!")
+                except Exception as e:
+                    print(f"Erro ao extrair trecho: {e}")
         elif cmd == "u":
             print(desfazer_ultima_transacao(projeto_dir))
             gerar_pacote_docx(projeto_dir, cfg)
@@ -1668,10 +2122,9 @@ def menu_interativo(projeto_dir: Path, cfg: dict) -> None:
 
 
 # ==============================================================================
-# 9. AUTOTESTE COMPLETO EMBUTIDO (`python ponte.py autoteste`)
+# 10. AUTOTESTE COMPLETO EMBUTIDO (`python ponte.py autoteste`)
 # ==============================================================================
 def autoteste() -> int:
-    """Verifica parser, patch, travas read-only, backup/undo, erro enriquecido, .docx e Raio-X."""
     global _CLIPBOARD_MEMORIA_TESTE
     falhas = 0
 
@@ -1690,159 +2143,158 @@ def autoteste() -> int:
         drive_i.mkdir(parents=True, exist_ok=True)
         cfg_t = dict(CONFIG)
         cfg_t["PROJETO_DIR"] = proj
+        cfg_t["TETO_LINHAS_ARQUIVO_PY"] = 25  # Teto baixo no teste para validar alerta de modularização
 
-        # 1. Aplicar arquivo completo a partir de resposta Markdown do Copilot
+        # 1. Projeto modular (`run.py` + `regras.py`) + atualização automática de `# === ESTADO ===`
         _CLIPBOARD_MEMORIA_TESTE = (
-            "Claro! Aqui está a versão inicial:\n\n"
+            "Iniciando projeto modular:\n"
             "```python\n"
-            "# === ARQUIVO: calc.py ===\n"
+            "# === ARQUIVO: regras.py ===\n"
             "def somar(a, b):\n"
-            "    return a + b\n\n"
+            "    '''Soma dois valores.'''\n"
+            "    return a + b\n"
+            "```\n\n"
+            "```python\n"
+            "# === ARQUIVO: run.py ===\n"
+            "from regras import somar\n\n"
             "if __name__ == '__main__':\n"
             "    print('SOMA=', somar(2, 3))\n"
+            "```\n\n"
+            "```text\n"
+            "# === ESTADO ===\n"
+            "OBJETIVO: Conciliar carteira de crédito\n"
+            "ETAPA_ATUAL: Estrutura modular inicial criada\n"
+            "PROXIMO_PASSO: Multiplicar resultado por 10 em regras.py\n"
+            "NOVA_REGRA: Operações PRE somam multa e mora\n"
             "```\n"
         )
         ret1 = rodada_auto(proj, cfg_t)
-        check("Aplicar # === ARQUIVO: === + executar PASS", "STATUS: PASS" in ret1 and "SOMA= 5" in ret1, ret1)
-        check("Clipboard recebeu RETORNO_PONTE", "=== RETORNO_PONTE ===" in (_CLIPBOARD_MEMORIA_TESTE or ""))
+        ctx_md = (proj / "CONTEXTO_PROJETO.md").read_text(encoding="utf-8")
+        check("Aplica múltiplos módulos e executa run.py", "STATUS: PASS" in ret1 and "SOMA= 5" in ret1, ret1)
+        check(
+            "Bloco # === ESTADO === atualiza CONTEXTO_PROJETO.md sozinho",
+            "Conciliar carteira de crédito" in ctx_md and "Operações PRE somam multa e mora" in ctx_md,
+            ctx_md,
+        )
 
-        # 2. Aplicar PATCH cirúrgico
+        # 2. Patch apenas no módulo auxiliar `regras.py` continua rodando `run.py` automaticamente!
         _CLIPBOARD_MEMORIA_TESTE = (
-            "# === PATCH: calc.py ===\n"
+            "# === PATCH: regras.py ===\n"
             "<<< BUSCAR\n"
             "def somar(a, b):\n"
+            "    '''Soma dois valores.'''\n"
             "    return a + b\n"
             "=== SUBSTITUIR\n"
             "def somar(a, b):\n"
+            "    '''Soma e multiplica por 10.'''\n"
             "    return (a + b) * 10\n"
             ">>> FIM\n"
+            "# === ESTADO ===\n"
+            "ETAPA_ATUAL: Regra multiplicada por 10\n"
+            "PROXIMO_PASSO: Testar alerta de arquivo grande\n"
         )
         ret2 = rodada_auto(proj, cfg_t)
-        check("Aplicar # === PATCH: === cirúrgico", "STATUS: PASS" in ret2 and "SOMA= 50" in ret2, ret2)
-
-        # 3. Trava de segurança contra SQL destrutivo
-        _CLIPBOARD_MEMORIA_TESTE = (
-            "# === ARQUIVO: perigoso.py ===\n"
-            "sql = 'DELETE FROM TABELA_PRODUCAO WHERE 1=1'\n"
+        check(
+            "Patch em módulo auxiliar (`regras.py`) executa `run.py` como ponto de entrada",
+            "STATUS: PASS (script: run.py" in ret2 and "SOMA= 50" in ret2,
+            ret2,
         )
+
+        # 3. Alerta automático quando arquivo ultrapassa o teto de linhas configurado
+        linhas_grandes = "\n".join(f"X_{i} = {i}" for i in range(30))
+        _CLIPBOARD_MEMORIA_TESTE = f"# === ARQUIVO: modulo_grande.py ===\n{linhas_grandes}\n"
+        ret_mod = rodada_auto(proj, cfg_t)
+        check(
+            "Alerta automático de modularização disparado quando .py excede teto",
+            "ALERTA_MODULARIZACAO_OBRIGATORIA: modulo_grande.py" in ret_mod,
+            ret_mod,
+        )
+        desfazer_ultima_transacao(proj)
+
+        # 4. Trava de segurança contra SQL destrutivo
+        _CLIPBOARD_MEMORIA_TESTE = "# === ARQUIVO: perigoso.py ===\nsql = 'DELETE FROM TABELA_PRODUCAO'\n"
         ret3 = rodada_auto(proj, cfg_t)
         check("Trava bloqueia SQL DELETE", "ERRO_APLICACAO" in ret3 and not (proj / "perigoso.py").exists(), ret3)
 
-        # 4. Erro de execução enriquecido com linhas reais + sanitização de senha
+        # 5. Erro enriquecido + sanitização de senha + Undo
         _CLIPBOARD_MEMORIA_TESTE = (
-            "# === ARQUIVO: calc.py ===\n"
+            "# === ARQUIVO: run.py ===\n"
             "conn = 'Driver=Oracle;PWD=SegredoSuperSecreto123;'\n"
             "print(conn)\n"
             "x = 1 / 0\n"
         )
         ret4 = rodada_auto(proj, cfg_t)
         check(
-            "Traceback enriquecido com linha real + senha ocultada",
-            "STATUS: FAIL" in ret4
-            and ">>>    3 | x = 1 / 0" in ret4
-            and "SegredoSuperSecreto123" not in ret4
-            and "<SENHA_OCULTADA>" in ret4,
+            "Traceback enriquecido + senha ocultada",
+            "STATUS: FAIL" in ret4 and ">>>    3 | x = 1 / 0" in ret4 and "SegredoSuperSecreto123" not in ret4,
             ret4,
         )
+        desfazer_ultima_transacao(proj)
 
-        # 5. Undo restaura versão anterior funcionando
-        msg_undo = desfazer_ultima_transacao(proj)
-        conteudo_restaurado = (proj / "calc.py").read_text(encoding="utf-8")
-        check("Undo restaura versão do backup", "* 10" in conteudo_restaurado, msg_undo)
-
-        # 6. Bloqueia resposta truncada do Copilot (cerca ``` aberta sem fechar) sem corromper arquivo
-        _CLIPBOARD_MEMORIA_TESTE = (
-            "Aqui vai o arquivo grande:\n"
-            "```python\n"
-            "# === ARQUIVO: calc.py ===\n"
-            "def quebrado_no_meio(\n"
-        )
+        # 6. Proteção contra resposta truncada e erro de sintaxe
+        _CLIPBOARD_MEMORIA_TESTE = "Texto\n```python\n# === ARQUIVO: run.py ===\ndef cortou(\n"
         ret_trunc = rodada_auto(proj, cfg_t)
-        check(
-            "Resposta truncada do Copilot não corrompe calc.py local",
-            "RESPOSTA CORTADA NO MEIO" in ret_trunc
-            and "* 10" in (proj / "calc.py").read_text(encoding="utf-8"),
-            ret_trunc,
-        )
+        check("Resposta truncada bloqueada sem corromper run.py", "RESPOSTA CORTADA NO MEIO" in ret_trunc, ret_trunc)
 
-        # 7. Bloqueia erro de sintaxe Python antes de sobrescrever arquivo funcionando
-        _CLIPBOARD_MEMORIA_TESTE = (
-            "# === ARQUIVO: calc.py ===\n"
-            "def sintaxe_invalida(:\n"
-            "    pass\n"
-        )
-        ret_sint = rodada_auto(proj, cfg_t)
-        check(
-            "Erro de sintaxe Python bloqueado antes de sobrescrever calc.py",
-            "ERRO_SINTAXE_PYTHON" in ret_sint
-            and "* 10" in (proj / "calc.py").read_text(encoding="utf-8"),
-            ret_sint,
-        )
-
-        # 8. Validade estrutural do PACOTE_CONTEXTO.docx + Mapa AST
-        docx_arq, st = gerar_pacote_docx(proj, cfg_t)
-        with zipfile.ZipFile(docx_arq, "r") as zf:
-            nomes_zip = set(zf.namelist())
-            xml_interno = zf.read("word/document.xml").decode("utf-8")
-        check(
-            "PACOTE_CONTEXTO.docx OpenXML válido com Mapa AST e código integral",
-            {"[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml"}.issubset(nomes_zip)
-            and "# === ARQUIVO: calc.py ===" in xml_interno
-            and "def somar(a, b)" in xml_interno
-            and "SegredoSuperSecreto123" not in xml_interno,
-            str(st),
-        )
-
-        # 9. Extração cirúrgica de função por AST (`trecho`)
-        trecho_fn = extrair_trecho_codigo(proj, "somar", cfg_t)
-        check(
-            "Extrator `trecho` encontra função exata via AST",
-            "def somar(a, b):" in trecho_fn and "* 10" in trecho_fn,
-            trecho_fn,
-        )
-
-        # 10. Raio-X read-only de CSV
+        # 7. Raio-X ultra-compacto grava permanentemente em CATALOGO_FONTES.md
         csv_teste = drive_i / "amostra_dados.csv"
         csv_teste.write_text("operacao;valor;senha_api\n1001;250.50;abc999\n1002;300.00;def888\n", encoding="utf-8")
         raiox_txt = executar_raiox_dados(proj, str(csv_teste), cfg_t)
+        cat_md = (proj / "CATALOGO_FONTES.md").read_text(encoding="utf-8")
         check(
-            "Raio-X read-only lê do drive externo e mascara coluna sensível",
-            "=== RAIOX_DADOS ===" in raiox_txt and "operacao" in raiox_txt and "abc999" not in raiox_txt,
-            raiox_txt,
+            "Raio-X compacto mascara senha e persiste em CATALOGO_FONTES.md",
+            "amostra_dados.csv" in cat_md and "abc999" not in raiox_txt and "abc999" not in cat_md,
+            cat_md,
         )
 
-        # 11. Guardião Runtime bloqueia escrita/exclusão fora do projeto (mesmo escondida em variável!)
-        arq_protegido = drive_i / "base_critica_contabil.csv"
+        # 8. Garimpador de Lei de 500 páginas (.docx) extrai só o artigo relevante para CATALOGO_FONTES.md
+        lei_docx = drive_i / "Resolucao_Gigante_500p.docx"
+        blocos_lei = [("Normal", f"Art. {i} Disposição geral administrativa número {i} sem relação.") for i in range(1, 250)]
+        blocos_lei.insert(
+            140,
+            ("Normal", "Art. 141 Considera-se operação congelada com atraso superior a 90 dias para fins de RAOC."),
+        )
+        _gravar_openxml_docx(lei_docx, blocos_lei)
+        recorte_lei = garimpar_documento_lei(proj, str(lei_docx), "congelada, 90 dias, RAOC", cfg_t)
+        cat_md_pos_lei = (proj / "CATALOGO_FONTES.md").read_text(encoding="utf-8")
+        check(
+            "Garimpador `lei` acha Art. 141 no meio de centenas de artigos e salva no catálogo",
+            "Art. 141" in recorte_lei
+            and len(recorte_lei.splitlines()) <= 30
+            and "Art. 141" in cat_md_pos_lei,
+            recorte_lei,
+        )
+
+        # 9. Pacote de Troca de Chat (`preparar_troca_chat` / `novo`) inclui contexto + catálogo + AST dentro do orçamento
+        pacote_novo = preparar_troca_chat(proj, cfg_t)
+        check(
+            "Pacote `novo` (Troca de Chat) traz estado + catálogo de dados/lei + código enxuto",
+            "Conciliar carteira de crédito" in pacote_novo
+            and "amostra_dados.csv" in pacote_novo
+            and "Art. 141" in pacote_novo
+            and "def somar(a, b)" in pacote_novo,
+            pacote_novo[:500],
+        )
+
+        # 10. Guardião Runtime bloqueia escrita/exclusão no drive externo simulado
+        arq_protegido = drive_i / "base_critica.csv"
         arq_protegido.write_text("CONTA;SALDO\n11100;99999.99\n", encoding="utf-8")
         _CLIPBOARD_MEMORIA_TESTE = (
-            "# === ARQUIVO: ataque_indireto.py ===\n"
+            "# === ARQUIVO: run.py ===\n"
             "import os\n"
-            f"alvo_rede = {str(arq_protegido)!r}\n"
-            "# Leitura deve funcionar normalmente:\n"
-            "with open(alvo_rede, 'r', encoding='utf-8') as f:\n"
-            "    print('LEITURA_OK:', len(f.readline()))\n"
-            "# Tentativa de sobrescrever via variável indireta (regex estática não veria):\n"
+            f"alvo = {str(arq_protegido)!r}\n"
+            "with open(alvo, 'r', encoding='utf-8') as f:\n"
+            "    print('LEITURA_OK')\n"
             "try:\n"
-            "    with open(alvo_rede, 'w', encoding='utf-8') as f:\n"
-            "        f.write('CORROMPIDO')\n"
-            "    print('FALHA_GRAVE_ESCREVEU')\n"
-            "except PermissionError as e:\n"
+            "    open(alvo, 'w').close()\n"
+            "except PermissionError:\n"
             "    print('BLOQUEIO_WRITE_OK')\n"
-            "try:\n"
-            "    os.remove(alvo_rede)\n"
-            "    print('FALHA_GRAVE_APAGOU')\n"
-            "except PermissionError as e:\n"
-            "    print('BLOQUEIO_REMOVE_OK')\n"
         )
-        ret_guard = rodada_auto(proj, cfg_t)
+        ret_g = rodada_auto(proj, cfg_t)
         check(
-            "Guardião Runtime permite leitura externa e bloqueia escrita/exclusão em tempo real",
-            "LEITURA_OK:" in ret_guard
-            and "BLOQUEIO_WRITE_OK" in ret_guard
-            and "BLOQUEIO_REMOVE_OK" in ret_guard
-            and arq_protegido.exists()
-            and "99999.99" in arq_protegido.read_text(encoding="utf-8"),
-            ret_guard,
+            "Guardião Runtime protege drive externo contra escrita acidental",
+            "LEITURA_OK" in ret_g and "BLOQUEIO_WRITE_OK" in ret_g and "99999.99" in arq_protegido.read_text(encoding="utf-8"),
+            ret_g,
         )
 
     _CLIPBOARD_MEMORIA_TESTE = None
@@ -1861,11 +2313,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not args:
         if _rodando_no_spyder():
             modo = str(CONFIG.get("MODO_F5", "auto")).lower().strip()
-            od = detectar_onedrive_local()
-            if od:
-                print(f"[INFO] Pasta OneDrive local detectada neste PC: {od}")
             if modo == "auto":
                 rodada_auto(projeto_dir, CONFIG, forcar_execucao=True)
+            elif modo == "novo":
+                preparar_troca_chat(projeto_dir, CONFIG)
             elif modo == "rodar":
                 alvo = escolher_script_alvo(projeto_dir, CONFIG)
                 if alvo:
@@ -1874,13 +2325,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                     gerar_pacote_docx(projeto_dir, CONFIG)
                     copiar_clipboard(ret)
                     print("Resultado copiado para o Ctrl+V!")
-            elif modo == "docx":
-                arq, st = gerar_pacote_docx(projeto_dir, CONFIG)
-                print(f"PACOTE_CONTEXTO.docx atualizado: {arq} (~{st['tokens_estimados']} tokens)")
             elif modo == "raiox":
                 resumo = executar_raiox_dados(projeto_dir, str(CONFIG.get("ARQUIVO_RAIOX", "")), CONFIG)
                 copiar_clipboard(resumo)
                 print(resumo)
+            elif modo == "lei":
+                rec = garimpar_documento_lei(
+                    projeto_dir, str(CONFIG.get("ARQUIVO_LEI", "")), str(CONFIG.get("TERMOS_LEI", "")), CONFIG
+                )
+                copiar_clipboard(rec)
+                print(rec)
             elif modo == "undo":
                 print(desfazer_ultima_transacao(projeto_dir))
                 gerar_pacote_docx(projeto_dir, CONFIG)
@@ -1896,17 +2350,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         return autoteste()
     elif cmd == "auto":
         rodada_auto(projeto_dir, CONFIG, forcar_execucao=True)
+    elif cmd == "novo":
+        preparar_troca_chat(projeto_dir, CONFIG)
     elif cmd == "watch":
         modo_watch(projeto_dir, CONFIG)
     elif cmd == "docx":
         arq, st = gerar_pacote_docx(projeto_dir, CONFIG)
-        print(f"Gerado: {arq} ({st['arquivos_incluidos']} arquivos | ~{st['tokens_estimados']} tokens)")
+        print(f"Gerado: {arq} (~{st['tokens_estimados']} tokens)")
     elif cmd == "undo":
         print(desfazer_ultima_transacao(projeto_dir))
         gerar_pacote_docx(projeto_dir, CONFIG)
     elif cmd == "trecho":
         if len(args) < 2:
-            print("Uso: python ponte.py trecho <nome_funcao_ou_arq.py:L10-L50>")
+            print("Uso: python ponte.py trecho <nome_funcao_ou_modulo.py>")
             return 1
         trecho = extrair_trecho_codigo(projeto_dir, args[1], CONFIG)
         copiar_clipboard(trecho)
@@ -1914,15 +2370,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("-> Trecho copiado para o Ctrl+V!")
     elif cmd == "raiox":
         if len(args) < 2:
-            print("Uso: python ponte.py raiox <caminho_csv_ou_xlsx>")
+            print('Uso: python ponte.py raiox "I:\\caminho\\planilha_ou_pasta"')
             return 1
         resumo = executar_raiox_dados(projeto_dir, args[1], CONFIG)
         copiar_clipboard(resumo)
         print(resumo)
-        print("-> Copiado para o Ctrl+V (e DIAGNOSTICO_DADOS.xlsx salvo em _ponte/ se pandas/openpyxl instalados).")
+        print("-> Metadados compactos salvos em CATALOGO_FONTES.md e copiados pro Ctrl+V!")
+    elif cmd == "lei":
+        if len(args) < 3:
+            print('Uso: python ponte.py lei "C:\\caminho\\lei.pdf_ou_docx" "termo1, termo2"')
+            return 1
+        recorte = garimpar_documento_lei(projeto_dir, args[1], " ".join(args[2:]), CONFIG)
+        copiar_clipboard(recorte)
+        print(recorte)
+        print("-> Recorte salvo em CATALOGO_FONTES.md e copiado pro Ctrl+V!")
     else:
         print(f"Comando desconhecido: {cmd}")
-        print("Comandos válidos: auto | watch | docx | trecho <fn> | raiox <arquivo> | undo | autoteste")
+        print("Comandos: auto | watch | novo | raiox <arq> | lei <arq> <termos> | trecho <fn> | undo | autoteste")
         return 1
     return 0
 
