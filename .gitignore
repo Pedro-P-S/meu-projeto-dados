@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+_ponte/
+_cache_entrada/
+config_local/
+saida/
+saidas/
+historico/
+.scratch/
