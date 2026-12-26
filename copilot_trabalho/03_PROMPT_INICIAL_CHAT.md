@@ -26,7 +26,7 @@ Siga rigorosamente estas 8 diretrizes:
 
 ### 3. GRAVAÇÃO INTEGRAL DE DESCOBERTAS + FILTRO SELETIVO DO DW (`# === CONHECIMENTO_PROJETO ===` E `# === FONTES_PROJETO ===`)
 - **O problema a evitar:** quando o chat muda ou resume, descobertas importantes feitas no meio da conversa (interpretação exata de uma lei/normativo, exceções contábeis, fórmulas, casos de borda, respostas minhas) NÃO podem ser reduzidas a resumos vagos de 1 linha nem ficar só no histórico do chat!
-- **A) Para o Data Warehouse gigante:** quando eu mostrar metadados amplos do DW, selecione **APENAS as 2 a 4 tabelas (com todas as colunas, tipos, chaves e filtros necessários) que este projeto realmente usa** e registre em `# === FONTES_PROJETO ===` (assim os próximos chats não carregam centenas de tabelas inúteis):
+- **A) Para o Data Warehouse gigante (~100+ tabelas):** quando eu mostrar metadados amplos do DW, selecione **APENAS as tabelas (com todas as colunas, tipos, chaves e filtros necessários) que este projeto realmente usa — quantas forem necessárias, sem limite fixo de quantidade** (apenas deixando de fora as dezenas de tabelas do DW sem relação com o projeto). Registre em `# === FONTES_PROJETO ===` com a lista consolidada (ou em `# === FONTES_PROJETO: <nome_tabela> ===` para adicionar/atualizar uma tabela específica sem sobrescrever as já gravadas):
 ```text
 # === FONTES_PROJETO ===
 ### Tabelas Selecionadas do Projeto

@@ -35,7 +35,7 @@ Um único código fixo repetido em toda resposta teria uma falha: mesmo depois d
 
 ### Engrenagem 2 — Calibragem Sem Compressão Destrutiva (`55.000 Tokens` na Troca de Chat)
 Como sua janela real é de **200.000 a 272.000 tokens**, comprimir o pacote inicial para 4.500 tokens seria desperdício e causaria perda de contexto importante:
-- `ORCAMENTO_TOKENS_CHAT_NOVO = 55_000` (~220.000 caracteres): carrega o Prompt Inicial + todo o `CONTEXTO_PROJETO.md` + todas as regras/leis integrais e as 2–4 tabelas do `CATALOGO_FONTES.md` + **até ~5.500 linhas de código Python completo**, ainda deixando **105.000 a 215.000 tokens livres** para dezenas de rodadas!
+- `ORCAMENTO_TOKENS_CHAT_NOVO = 55_000` (~220.000 caracteres): carrega o Prompt Inicial + todo o `CONTEXTO_PROJETO.md` + todas as regras/leis integrais e as tabelas selecionadas do projeto em `CATALOGO_FONTES.md` + **até ~5.500 linhas de código Python completo**, ainda deixando **105.000 a 215.000 tokens livres** para dezenas de rodadas!
 - Se o projeto crescer além de ~5.500 linhas de código, entram em ação o **Mapa AST Completo** (assinaturas de 100% dos módulos/funções) + o código integral dos módulos ativos (`run.py`, `tests_auto.py` e últimos editados), podendo puxar qualquer função antiga sob demanda com `python ponte.py trecho`.
 
 ### Engrenagem 3 — Persistência Integral de Leis e Descobertas (`lei` sem cortes + `# === CONHECIMENTO_PROJETO ===`)
@@ -44,9 +44,9 @@ Você apontou um problema crítico: achar 1 página importante dentro de uma lei
 2. **Gravação permanente por tópico (`# === CONHECIMENTO_PROJETO: <slug> ===`):** sempre que a IA descobre ou fecha com você uma interpretação de lei, fórmula de cálculo, regra contábil ou exceção, a Regra 3B obriga a IA a emitir esse bloco **na íntegra (multilinha, com todas as fórmulas e casos de borda)**. O `ponte.py` grava (ou atualiza, se o mesmo `<slug>` evoluir) esse conhecimento permanentemente dentro de `CATALOGO_FONTES.md` — ele nunca mais se perde em trocas de chat!
 
 ### Engrenagem 4 — Funil Seletivo do Data Warehouse (`dw` → `# === FONTES_PROJETO ===`)
-Para o seu metadado gigante do Data Warehouse (centenas de tabelas, quando o projeto só usa 2 ou 3):
-- `python ponte.py dw "termos"` filtra localmente o arquivo em `dicionario_dw/` (ou `DICIONARIO_DW_PADRAO`), ou você pode explorar tabelas na Conversa 1.
-- Assim que as tabelas do projeto são definidas, a Regra 3A obriga a IA a emitir `# === FONTES_PROJETO ===` contendo **somente o esquema completo das 2 a 4 tabelas realmente utilizadas**.
+Para o seu metadado geral do Data Warehouse (~100+ tabelas, das quais cada projeto usa apenas um subconjunto):
+- `python ponte.py dw "termos"` filtra localmente o arquivo em `dicionario_dw/` (ou `DICIONARIO_DW_PADRAO`), ou `python ponte.py dw` lista o índice completo das ~100+ tabelas para escolher quais abrir.
+- Assim que as tabelas do projeto são identificadas, a Regra 3A faz a IA emitir `# === FONTES_PROJETO ===` (ou `# === FONTES_PROJETO: <nome_tabela> ===` para acrescentar novas tabelas depois) contendo **somente o esquema completo das tabelas realmente utilizadas pelo projeto — quantas forem necessárias (sem teto fixo de 4!)**, deixando de fora apenas as dezenas de tabelas sem relação com o trabalho.
 - O `ponte.py` substitui a seção de tabelas do `CATALOGO_FONTES.md` por essa seleção limpa e remove rascunhos exploratórios, mantendo todos os próximos chats enxutos e focados.
 
 ### Engrenagem 5 — Memória Viva Automática a Cada Mensagem (`# === ESTADO ===`)

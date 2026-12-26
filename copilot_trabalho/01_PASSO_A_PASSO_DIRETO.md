@@ -38,12 +38,12 @@ C:\Users\SEU_USUARIO\Projetos\meu-projeto\
 ├── saida\                       <-- Onde os relatórios finais gerados pelo Python aparecem
 ├── _cache_entrada\              <-- Cópias binárias locais automáticas p/ ler Access/Excel do I:\ sem trava
 ├── CONTEXTO_PROJETO.md          <-- Memória viva atualizada SOZINHA a cada resposta da IA
-├── CATALOGO_FONTES.md           <-- Guarda SÓ as 2–4 tabelas usadas + regras/leis INTEGRAIS do projeto
+├── CATALOGO_FONTES.md           <-- Guarda SÓ as tabelas usadas no projeto + regras/leis INTEGRAIS
 ├── run.py                       <-- Ponto único de execução criado pela IA (sem pedir caminhos!)
 └── tests_auto.py                <-- Suíte automática (< 3s) criada pela IA e rodada sozinha pela ponte!
 ```
 
-> **Dica para dicionário único do DW:** se você tem 1 arquivo gigante de metadados do DW que serve para *todos* os seus projetos, não precisa nem copiar para cada pasta: basta colocar o caminho dele uma vez em `DICIONARIO_DW_PADRAO` no topo do seu `ponte.py` base (ou jogar na subpasta `dicionario_dw/`).
+> **Dica para dicionário único do DW:** se você tem 1 arquivo gigante de metadados do DW (~100+ tabelas) que serve para *todos* os seus projetos, não precisa nem copiar para cada pasta: basta colocar o caminho dele uma vez em `DICIONARIO_DW_PADRAO` no topo do seu `ponte.py` base (ou jogar na subpasta `dicionario_dw/`).
 
 ---
 
@@ -64,18 +64,18 @@ C:\Users\SEU_USUARIO\Projetos\meu-projeto\
 
 ---
 
-## Passo 2 — Alimentando DW Gigante, Planilhas Grandes e Leis de 500 Páginas (Sem Digitar Caminhos!)
+## Passo 2 — Alimentando DW (~100+ Tabelas), Planilhas Grandes e Leis de 500 Páginas (Sem Digitar Caminhos!)
 
 Como tudo está nas subpastas fixas do projeto, você **não precisa passar caminhos de arquivo** e faz isso **apenas 1 vez no projeto**:
 
-### A) Seu Metadado Gigante do Data Warehouse (Centenas de Tabelas → Guardar Só 2 a 4!)
+### A) Seu Metadado Geral do Data Warehouse (~100+ Tabelas → Guardar Só as Usadas no Projeto, Sem Teto Fixo!)
 - No PowerShell, filtre pelas palavras do assunto (ele acha sozinho o arquivo dentro de `dicionario_dw/`):
   ```powershell
   python ponte.py dw "emprestimo, parcela, liquidacao"
   ```
-  *(Se quiser ver primeiro só a lista enxuta de todas as tabelas disponíveis, rode apenas `python ponte.py dw`).*
+  *(Se quiser ver primeiro a lista enxuta de todas as ~100+ tabelas disponíveis, rode apenas `python ponte.py dw`).*
 - Dê **`Ctrl+V`** no chat.
-- **O pulo do gato automático:** mesmo que você mostre 20 tabelas candidatas na Conversa 1 (onde sobram 200K tokens), a Regra 3 obriga a IA a devolver um bloco `# === FONTES_PROJETO ===` contendo **somente as 2 a 4 tabelas e colunas realmente escolhidas para o projeto**. O `ponte.py` salva apenas essas 2–4 tabelas em `CATALOGO_FONTES.md` e descarta os rascunhos — **nas conversas seguintes, zero poluição de tabelas inúteis!**
+- **O pulo do gato automático:** mesmo que você mostre dezenas de tabelas candidatas na Conversa 1 (onde sobram 200K tokens), a Regra 3A obriga a IA a devolver um bloco `# === FONTES_PROJETO ===` contendo **somente as tabelas e colunas realmente usadas pelo projeto (quantas forem necessárias — 2, 6, 10..., sem limite fixo!)**, ou `# === FONTES_PROJETO: nome_tabela ===` se precisar acrescentar mais tabelas depois. O `ponte.py` salva apenas as tabelas do projeto em `CATALOGO_FONTES.md` e descarta o restante das ~100 tabelas — **nas conversas seguintes, zero poluição!**
 
 ### B) Planilhas Excel / CSVs Grandes (`entrada/` ou `entrada/caminhos_rede.txt`)
 - Rode sem precisar passar caminho:
@@ -131,6 +131,6 @@ Quando você deve trocar de chat?
    python ponte.py watch
    ```
 2. No navegador, clique em **Novo Chat** no Copilot Principal e **escolha o modelo no seletor do topo**.
-3. Aperte **`Ctrl+V`** (ele cola até **55.000 tokens** estruturados: Prompt Inicial + nova Tabela-Canário `T01..T40` + `CONTEXTO_PROJETO.md` atualizado + só as 2–4 tabelas do DW + todas as leis/regras integrais salvas em `CONHECIMENTO_PROJETO` + seu código Python completo atualizado!), escreva 1 linha (`"Continue do próximo passo"`) e dê **Enter**.
+3. Aperte **`Ctrl+V`** (ele cola até **55.000 tokens** estruturados: Prompt Inicial + nova Tabela-Canário `T01..T40` + `CONTEXTO_PROJETO.md` atualizado + só as tabelas selecionadas do projeto + todas as leis/regras integrais salvas em `CONHECIMENTO_PROJETO` + seu código Python completo atualizado!), escreva 1 linha (`"Continue do próximo passo"`) e dê **Enter**.
 
 Sobram mais de **105.000 a 215.000 tokens limpos** no chat novo, sem nunca reimportar planilha gigante, DW inteiro ou PDF de 500 páginas.

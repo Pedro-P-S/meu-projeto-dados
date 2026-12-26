@@ -125,7 +125,7 @@ Siga rigorosamente estas 8 diretrizes:
 
 ### 3. GRAVAÇÃO INTEGRAL DE DESCOBERTAS + FILTRO SELETIVO DO DW (`# === CONHECIMENTO_PROJETO ===` E `# === FONTES_PROJETO ===`)
 - Descobertas importantes feitas na conversa (artigos de lei, exceções contábeis, fórmulas, casos de borda, respostas minhas) **NÃO podem ser resumidas de forma rasa nem ficar só no chat**!
-- **A) Para o Data Warehouse gigante:** selecione **APENAS as 2 a 4 tabelas (com todas as colunas, tipos, chaves e filtros necessários) que este projeto realmente usa** e emita `# === FONTES_PROJETO ===` (evitando poluir próximos chats com tabelas não usadas):
+- **A) Para o Data Warehouse gigante (~100+ tabelas):** selecione **APENAS as tabelas (com todas as colunas, tipos, chaves e filtros necessários) que este projeto realmente usa — quantas forem necessárias, sem limite fixo de quantidade** (apenas deixando de fora as dezenas de tabelas do DW sem relação com o projeto). Emita `# === FONTES_PROJETO ===` com a lista consolidada (ou `# === FONTES_PROJETO: <nome_tabela> ===` para acrescentar/atualizar uma tabela específica sem apagar as anteriores):
 ```text
 # === FONTES_PROJETO ===
 ### Tabelas Selecionadas do Projeto
@@ -508,8 +508,8 @@ _PREFIXOS_PROPRIOS_PONTE = (
 _REGEX_CABECALHO_BLOCO = re.compile(
     r"^[ \t]*(?:#|--|//|<!--)?[ \t]*===[ \t]*"
     r"(?:(ARQUIVO|PATCH)[ \t]*:[ \t]*([^=\r\n]+?)|"
-    r"(CONHECIMENTO_PROJETO)(?:[ \t]*:[ \t]*([^=\r\n]*?))?|"
-    r"(ESTADO|FONTES_PROJETO)(?:[ \t]*:[ \t]*[^=\r\n]*?)?)"
+    r"(CONHECIMENTO_PROJETO|FONTES_PROJETO)(?:[ \t]*:[ \t]*([^=\r\n]*?))?|"
+    r"(ESTADO)(?:[ \t]*:[ \t]*[^=\r\n]*?)?)"
     r"[ \t]*===[ \t]*(?:-->)?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -599,12 +599,15 @@ def _extrair_blocos_puros(texto: str) -> List[Tuple[str, str, str]]:
             tipo = m.group(1).upper()
             caminho = m.group(2).strip()
         elif m.group(3):
-            tipo = "CONHECIMENTO_PROJETO"
-            slug = (m.group(4) or "").strip() or f"regra_{idx + 1}"
-            caminho = slug
+            tipo = m.group(3).upper()
+            slug_raw = (m.group(4) or "").strip()
+            if tipo == "CONHECIMENTO_PROJETO":
+                caminho = slug_raw or f"regra_{idx + 1}"
+            else:
+                caminho = slug_raw or "FONTES_SELECIONADAS_IA"
         else:
             tipo = m.group(5).upper()
-            caminho = "CONTEXTO_PROJETO.md" if tipo == "ESTADO" else "FONTES_SELECIONADAS_IA"
+            caminho = "CONTEXTO_PROJETO.md"
 
         inicio = m.end()
         if inicio < len(texto) and texto[inicio] == "\r":
@@ -905,7 +908,7 @@ def registrar_no_catalogo_fontes(
     Grava de forma PERMANENTE e INTEGRAL em `CATALOGO_FONTES.md`:
     - `CONHECIMENTO:<slug>`: artigos completos de lei, fórmulas multi-linha, tabelas de regras
       e descobertas importantes (NUNCA truncados!);
-    - `FONTES_SELECIONADAS_IA`: apenas as 2 a 4 tabelas e colunas do DW usadas no projeto;
+    - `FONTES_SELECIONADAS_IA` e `FONTES:<slug>`: todas as tabelas e colunas do DW usadas no projeto (sem teto fixo!);
     - `DADOS:<arq>` e `LEI:<arq>`: extrações locais do `raiox` e `lei`.
     """
     arq_json = pasta_ponte(projeto_dir) / "catalogo_fontes.json"
@@ -921,8 +924,11 @@ def registrar_no_catalogo_fontes(
 
     dados[chave] = sanitizar_segredos(bloco_md.strip())
 
-    # Nunca apaga itens curados (`FONTES_SELECIONADAS_IA` ou `CONHECIMENTO:*`); limita só rascunhos brutos
-    brutos = [k for k in dados.keys() if not k.startswith("CONHECIMENTO:") and k != "FONTES_SELECIONADAS_IA"]
+    def _eh_curado(k: str) -> bool:
+        return k.startswith("CONHECIMENTO:") or k == "FONTES_SELECIONADAS_IA" or k.startswith("FONTES:")
+
+    # Nunca apaga itens curados (`FONTES_SELECIONADAS_IA`, `FONTES:*` ou `CONHECIMENTO:*`); limita só rascunhos brutos
+    brutos = [k for k in dados.keys() if not _eh_curado(k)]
     while len(brutos) > 15:
         rem = brutos.pop(0)
         del dados[rem]
@@ -942,12 +948,14 @@ def registrar_no_catalogo_fontes(
             linhas.append(texto_k)
             linhas.append("")
 
-    if "FONTES_SELECIONADAS_IA" in dados:
+    fontes_curadas = [(k, v) for k, v in dados.items() if k == "FONTES_SELECIONADAS_IA" or k.startswith("FONTES:")]
+    if fontes_curadas:
         linhas.append("## 2. Tabelas e Colunas Selecionadas do Data Warehouse (Filtro Oficial do Projeto)")
-        linhas.append(dados["FONTES_SELECIONADAS_IA"])
-        linhas.append("")
+        for _, texto_f in fontes_curadas:
+            linhas.append(texto_f)
+            linhas.append("")
 
-    outros = [(k, v) for k, v in dados.items() if not k.startswith("CONHECIMENTO:") and k != "FONTES_SELECIONADAS_IA"]
+    outros = [(k, v) for k, v in dados.items() if not _eh_curado(k)]
     if outros:
         linhas.append("## 3. Insumos Locais e Recortes Extraídos (`raiox` / `lei`)")
         for _, conteudo in outros:
@@ -993,7 +1001,7 @@ def aplicar_operacoes_com_backup(
 ) -> Tuple[bool, List[str], str, bool, str]:
     plano_gravacao: List[Tuple[Path, str, str, bool]] = []
     blocos_estado: List[str] = []
-    blocos_fontes: List[str] = []
+    blocos_fontes: List[Tuple[str, str]] = []
     blocos_conhecimento: List[Tuple[str, str]] = []
     cache_conteudo: Dict[Path, str] = {}
 
@@ -1004,7 +1012,12 @@ def aplicar_operacoes_com_backup(
             blocos_estado.append(corpo)
             continue
         if tipo == "FONTES_PROJETO":
-            blocos_fontes.append(corpo)
+            if caminho_rel == "FONTES_SELECIONADAS_IA" or not caminho_rel.strip():
+                chave_f = "FONTES_SELECIONADAS_IA"
+            else:
+                slug_f = re.sub(r"[^a-zA-Z0-9_-]+", "_", _remover_acentos(caminho_rel).lower()).strip("_")
+                chave_f = f"FONTES:{slug_f}" if slug_f else "FONTES_SELECIONADAS_IA"
+            blocos_fontes.append((chave_f, corpo))
             continue
         if tipo == "CONHECIMENTO_PROJETO":
             slug_limpo = re.sub(r"[^a-zA-Z0-9_-]+", "_", _remover_acentos(caminho_rel).lower()).strip("_") or "regra"
@@ -1109,10 +1122,10 @@ def aplicar_operacoes_com_backup(
             estado_atualizado = True
 
     fontes_atualizadas = False
-    for corpo_f in blocos_fontes:
+    for chave_f, corpo_f in blocos_fontes:
         if corpo_f.strip():
             registrar_no_catalogo_fontes(
-                projeto_dir, "FONTES_SELECIONADAS_IA", corpo_f.strip(), substituir_brutos_se_curado=True
+                projeto_dir, chave_f, corpo_f.strip(), substituir_brutos_se_curado=True
             )
             fontes_atualizadas = True
 
@@ -1905,11 +1918,11 @@ def buscar_no_dicionario_dw(
     caminho_dw: str,
     termos_str: str,
     cfg: dict,
-    max_linhas: int = 160,
+    max_linhas: int = 500,
 ) -> str:
     """
     - Se `caminho_dw` estiver vazio, descobre automaticamente em `dicionario_dw/`!
-    - Se `termos_str` estiver vazio, lista o ÍNDICE de tabelas disponíveis no dicionário!
+    - Se `termos_str` estiver vazio, lista o ÍNDICE de todas as tabelas disponíveis no dicionário!
     - Se `termos_str` for informado, extrai todas as colunas das tabelas correspondentes.
     """
     fonte = resolver_arquivo_insumo(projeto_dir, caminho_dw) if caminho_dw.strip() else autodescobrir_dicionario_dw(projeto_dir, cfg)
@@ -1924,15 +1937,16 @@ def buscar_no_dicionario_dw(
     linhas_resultado: List[str] = [
         "=== BUSCA_DICIONARIO_DW ===",
         f"FONTE_DW: {fonte.name} | MODO: {'FILTRO (' + ', '.join(termos) + ')' if termos else 'ÍNDICE GERAL DE TABELAS'}",
-        "Instrução para a IA: escolha APENAS as 2 a 4 tabelas e colunas necessárias para este projeto "
-        "e grave-as completas num bloco `# === FONTES_PROJETO ===`!",
+        "Instrução para a IA: escolha APENAS as tabelas e colunas realmente necessárias para este projeto "
+        "(quantas o projeto precisar, sem limite fixo, deixando de fora o restante não usado do DW) "
+        "e grave-as completas em `# === FONTES_PROJETO ===` (ou `# === FONTES_PROJETO: <nome_tabela> ===` para acrescentar mais depois)!",
         "",
     ]
 
     if ext in {".xlsx", ".xlsm", ".xls"}:
         import pandas as pd  # type: ignore
         xl = pd.ExcelFile(fonte)
-        for aba in xl.sheet_names[:8]:
+        for aba in xl.sheet_names[:16]:
             df = pd.read_excel(fonte, sheet_name=aba)
             linhas_resultado.extend(_processar_tabela_dw(df.astype(str).values.tolist(), list(df.columns), termos))
     elif ext == ".csv":
@@ -1958,29 +1972,44 @@ def buscar_no_dicionario_dw(
 
 
 def _processar_tabela_dw(linhas: List[List[str]], cabecalho: List[str], termos: List[str]) -> List[str]:
-    cab_str = " | ".join(str(c) for c in cabecalho[:10])
+    cab_str = " | ".join(str(c) for c in cabecalho[:12])
     if not termos:
-        # Gera índice único de tabelas (assumindo 1ª coluna = nome da tabela) com contagem de colunas
+        # Detecta coluna de nome da tabela (ex.: TABELA / TABLE_NAME), caso a coluna 0 seja SCHEMA/OWNER
+        idx_tab = 0
+        idx_schema: Optional[int] = None
+        for i, col in enumerate(cabecalho[:8]):
+            cn = _remover_acentos(str(col)).lower().strip()
+            if idx_schema is None and any(k in cn for k in ("schema", "owner", "esquema")):
+                idx_schema = i
+            if any(k in cn for k in ("tabela", "table", "entidade", "objeto", "view")):
+                idx_tab = i
+                break
+
         contagem_por_tab: Dict[str, int] = {}
         for row in linhas:
-            if row and str(row[0]).strip() and str(row[0]).strip().lower() != "nan":
-                t = str(row[0]).strip()
-                contagem_por_tab[t] = contagem_por_tab.get(t, 0) + 1
+            if row and len(row) > idx_tab:
+                val_tab = str(row[idx_tab]).strip()
+                if val_tab and val_tab.lower() != "nan":
+                    if idx_schema is not None and idx_schema != idx_tab and len(row) > idx_schema:
+                        val_sch = str(row[idx_schema]).strip()
+                        if val_sch and val_sch.lower() != "nan":
+                            val_tab = f"{val_sch}.{val_tab}"
+                    contagem_por_tab[val_tab] = contagem_por_tab.get(val_tab, 0) + 1
         out = [f"Índice de Tabelas encontradas ({len(contagem_por_tab)} tabelas | cabeçalho: `{cab_str}`):"]
-        for t, qtd in list(contagem_por_tab.items())[:140]:
+        for t, qtd in list(contagem_por_tab.items())[:500]:
             out.append(f"  - `{t}` ({qtd} colunas)")
         return out
 
     achados: List[Tuple[int, str]] = []
     for row in linhas:
-        texto_linha = " | ".join(str(x).strip() for x in row[:10] if str(x).strip() and str(x).strip().lower() != "nan")
+        texto_linha = " | ".join(str(x).strip() for x in row[:12] if str(x).strip() and str(x).strip().lower() != "nan")
         norm = _remover_acentos(texto_linha).lower()
         hits = sum(1 for t in termos if t in norm)
         if hits > 0:
-            achados.append((hits, texto_linha[:280]))
+            achados.append((hits, texto_linha[:340]))
     achados.sort(key=lambda x: -x[0])
     out = [f"Colunas do dicionário: `{cab_str}`"] if achados else []
-    for _, txt in achados[:145]:
+    for _, txt in achados[:480]:
         out.append(f"  - {txt}")
     return out
 
@@ -2653,8 +2682,16 @@ def autoteste() -> int:
             "```\n\n"
             "```text\n"
             "# === FONTES_PROJETO ===\n"
+            "- TB_CRED_CONTRATOS: NUM_CONTRATO (varchar)\n"
             "- TB_CRED_PARCELAS: VLR_PARCELA (numeric)\n"
             "- TB_CRED_RAOC: VLR_RAOC (numeric)\n"
+            "- TB_CRED_CLIENTES: COD_CLIENTE (int)\n"
+            "- TB_CRED_INDEXADORES: FATOR_IND (numeric)\n"
+            "- TB_CRED_LIQUIDACOES: DT_LIQ (date)\n"
+            "```\n\n"
+            "```text\n"
+            "# === FONTES_PROJETO: tb_feriados ===\n"
+            "- TB_FERIADOS_NACIONAIS: DT_FERIADO (date)\n"
             "```\n\n"
             "```text\n"
             "# === CONHECIMENTO_PROJETO: regra_pos_congelada ===\n"
@@ -2676,6 +2713,11 @@ def autoteste() -> int:
             "Pipeline roda `tests_auto.py` + `run.py` automaticamente",
             "tests_auto.py: PASS" in ret_t1 and "EXECUCAO_PRINCIPAL: 150" in ret_t1,
             ret_t1,
+        )
+        check(
+            "Grava múltiplas tabelas (>4) e tabelas incrementais (`FONTES_PROJETO: <tab>`) sem teto fixo",
+            "TB_CRED_LIQUIDACOES" in cat_txt and "TB_FERIADOS_NACIONAIS" in cat_txt and "TB_CRED_CONTRATOS" in cat_txt,
+            cat_txt,
         )
         check(
             "Grava `# === CONHECIMENTO_PROJETO ===` multi-linha integralmente no disco",
