@@ -2,26 +2,30 @@
 """
 ponte.py — Ponte Local ("Claude Code Caseiro") para Microsoft 365 Copilot Chat + Spyder
 =======================================================================================
-Calibrado para a licença Microsoft 365 Copilot corporativa (janela real de 200.000 tokens
-no Claude Sonnet 5.5 / Opus 5.5 e 272.000 tokens no GPT-6.2 Sol, usando Chat Principal
-com seletor livre de modelos — sem precisar de Agente fixo!).
+Calibrado para a licença corporativa Microsoft 365 Copilot (janela de 200.000 tokens no
+Claude Sonnet 5.5 / Opus 5.5 e 272.000 tokens no GPT-6.2 Sol, usando o Chat Principal
+com seletor livre de modelos — sem precisar de Agente fixo).
 
-COMANDOS PRINCIPAIS (PowerShell / CMD na pasta do projeto):
-- `python ponte.py`                         -> Abre menu interativo completo
-- `python ponte.py novo`                    -> Inicia 1º Chat OU Troca de Chat! Já injeta
-                                               Prompt Inicial + Senha-Canário + Contexto +
-                                               Tabelas filtradas do DW + Código no Ctrl+V!
-- `python ponte.py watch`                   -> Modo Automático: escuta seu Ctrl+C, aplica
-                                               código + ESTADO + FONTES_PROJETO, checa o
-                                               Canário de compactação, roda `run.py` e
-                                               devolve o retorno no Ctrl+V!
-- `python ponte.py dw "dic_dw.xlsx" "termo"`-> Filtra localmente só as tabelas candidatas
-                                               do seu dicionário gigante do Data Warehouse
-- `python ponte.py raiox "planilha.xlsx"`   -> Extrai metadados compactos de Excel/CSV
-- `python ponte.py lei "lei.pdf" "termos"`  -> Garimpa só os artigos relevantes de leis de 500p
-- `python ponte.py trecho nome_funcao`      -> Copia só 1 função ou módulo específico pro Ctrl+V
-- `python ponte.py undo`                    -> Desfaz a última alteração (restaura backup)
-- `python ponte.py autoteste`               -> Roda suíte completa de testes da ponte
+PASTA FIXA AUTO-DESCOBERTA (zero seleção manual de arquivos a cada comando!):
+  entrada/                 -> planilhas/CSVs locais + `caminhos_rede.txt` (caminhos fixos do I:\\)
+  fontes_regras/           -> leis, resoluções, manuais (.pdf, .docx, .html, .txt)
+  dicionario_dw/           -> seu arquivo geral de metadados do Data Warehouse
+  saida/                   -> relatórios finais gerados pelos scripts Python
+  _cache_entrada/          -> cópias locais binárias read-only (proteção total de Access/Excel do I:\\)
+
+COMANDOS RÁPIDOS (assumem automaticamente as pastas acima!):
+- `python ponte.py`                   -> Menu interativo completo
+- `python ponte.py novo`              -> Monta Mensagem 1 completa (Prompt + Tabela-Canário
+                                         T01..T40 + Memória Integral + Código até 55K tokens) no Ctrl+V!
+- `python ponte.py watch`             -> Modo Automático: escuta Ctrl+C, aplica código/memória,
+                                         valida Tabela-Canário, roda `tests_auto.py` + `run.py`
+                                         e devolve resultado no Ctrl+V!
+- `python ponte.py raiox`             -> Varre automaticamente `entrada/` e `caminhos_rede.txt`
+- `python ponte.py lei "termos"`      -> Garimpa artigos INTEIROS (sem cortar frases!) em `fontes_regras/`
+- `python ponte.py dw "termos"`       -> Filtra tabelas/colunas em `dicionario_dw/` (ou sem termos = índice)
+- `python ponte.py trecho modulo_fn`  -> Copia função ou arquivo específico pro Ctrl+V
+- `python ponte.py undo`              -> Desfaz última alteração (restaura snapshot de `_ponte/historico/`)
+- `python ponte.py autoteste`         -> Roda suíte completa de verificação interna da ponte
 """
 
 from __future__ import annotations
@@ -59,109 +63,116 @@ CONFIG = {
     # Pasta fixa deste projeto no seu disco local (ex.: C:\Users\voce\Projetos\meu_proj)
     "PROJETO_DIR": BASE_DIR,
 
-    # Caminho opcional do seu arquivo geral de metadados do Data Warehouse (para não digitar sempre no `dw`)
+    # Caminho opcional de um dicionário geral do DW compartilhado entre vários projetos
+    # (se vazio, procura automaticamente dentro de `./dicionario_dw/` do projeto)
     "DICIONARIO_DW_PADRAO": r"",
 
-    # Script principal a rodar. Deixe "" para priorizar automaticamente `run.py` / `main.py`!
+    # Script principal a rodar. Deixe "" para rodar automaticamente `tests_auto.py` + `run.py`!
     "SCRIPT_PRINCIPAL": "",
 
-    # Argumentos opcionais passados ao script principal (ex.: ["autoteste"] ou [])
+    # Argumentos opcionais passados ao script principal
     "ARGS_EXECUCAO": [],
 
-    # O que o F5 no Spyder faz quando você roda o ponte.py sem argumentos:
-    # "auto"  = aplica resposta da IA do Ctrl+C + roda script + checa Canário + devolve retorno no Ctrl+V
-    # "novo"  = monta Mensagem 1 completa (Prompt + Canário + Contexto + Código) no Ctrl+V para Chat Novo!
-    # "rodar" = só roda o script atual e copia retorno pro Ctrl+V
-    # "dw"    = filtra TERMOS_BUSCA no DICIONARIO_DW_PADRAO e copia tabelas achadas pro Ctrl+V
-    # "raiox" = extrai metadados compactos de ARQUIVO_ALVO
-    # "lei"   = garimpa TERMOS_BUSCA dentro de ARQUIVO_ALVO (500 págs -> ~50 linhas)
-    # "undo"  = desfaz a última alteração aplicada pela IA
+    # Ação do botão F5 no Spyder quando o ponte.py é executado sem argumentos CLI:
+    # "auto" | "novo" | "rodar" | "dw" | "raiox" | "lei" | "undo"
     "MODO_F5": "auto",
-
-    # Usados apenas se acionar "dw", "raiox" ou "lei" pelo F5 do Spyder
     "ARQUIVO_ALVO": r"",
     "TERMOS_BUSCA": "",
 
-    # Janela real M365 Copilot: 200.000 tokens (Claude Sonnet/Opus 5.5) a 272.000 (GPT-6.2 Sol).
-    # O Copilot compacta/resume por volta de ~80%, então 150.000 é o teto seguro sem perda!
-    "LIMITE_SEGURO_CONVERSA_TOKENS": 150_000,
+    # Janela real M365 Copilot: 200.000 (Claude Sonnet/Opus 5.5) a 272.000 (GPT-6.2 Sol).
+    # O Copilot resume mensagens antigas perto de ~80%, então 160.000 é a margem segura.
+    "LIMITE_SEGURO_CONVERSA_TOKENS": 160_000,
 
-    # Orçamento generoso para a Mensagem 1 de um Chat Novo (~35.000 tokens = ~3.500 linhas de código
-    # + contexto + tabelas filtradas, deixando >115.000 tokens livres para dezenas de mensagens!)
-    "ORCAMENTO_TOKENS_CHAT_NOVO": 35_000,
+    # Orçamento para a Mensagem 1 de um Chat Novo: 55.000 tokens (~220.000 caracteres).
+    # Carrega todo o código atualizado + regras e leis integrais sem compressão destrutiva,
+    # deixando ainda ~105.000 a 215.000 tokens livres para trabalhar na conversa!
+    "ORCAMENTO_TOKENS_CHAT_NOVO": 55_000,
 
-    # Limiar natural para sugerir divisão de módulos Python (testado automaticamente via run.py)
+    # Limiar equilibrado para sugerir divisão natural de arquivos Python (~450 linhas)
     "TETO_LINHAS_ARQUIVO_PY": 450,
 
-    # Timeout máximo (segundos) ao rodar seu script Python
+    # Timeout máximo (segundos) por execução
     "TIMEOUT_SEGUNDOS": 180,
 
-    # Limite de linhas de console enviadas no retorno rápido a cada mensagem
-    "MAX_LINHAS_RETORNO": 60,
+    # Limite de linhas de console enviadas no retorno rápido a cada rodada
+    "MAX_LINHAS_RETORNO": 70,
 
-    # Travas corporativas invioláveis (SQL somente SELECT e Guardião Runtime anti-escrita fora da pasta)
+    # Travas corporativas invioláveis
     "BLOQUEAR_SQL_ESCRITA": True,
     "BLOQUEAR_ESCRITA_REDE": True,
 
-    # Lista opcional para forçar foco apenas em certos arquivos (vazio [] = automático inteligente)
     "ARQUIVOS_FOCO": [],
-
-    # Pasta opcional para espelhar os .docx/.xlsx gerados
     "PASTA_ESPELHO_ONEDRIVE": r"",
 }
 
-PROMPT_SISTEMA_EMBUTIDO = """Você é meu Engenheiro Sênior de Dados, Python, SQL e BI.
-AMBIENTE: Rodo Python localmente no Windows (`C:\\`) na pasta fixa deste projeto usando `ponte.py` (que lê sua resposta via Ctrl+C, faz backup, aplica código/patches, atualiza a memória no disco, roda `run.py` com Guardião Runtime anti-escrita externa e devolve `=== RETORNO_PONTE ===`). Dados internos, schemas do DW e amostras reais são permitidos neste Copilot corporativo homologado (exceto senhas).
+PROMPT_SISTEMA_EMBUTIDO = """Você é meu Arquiteto e Engenheiro Sênior de Dados, Python, SQL e BI.
+AMBIENTE E CAPACIDADE:
+- Rodo Python localmente no Windows (`C:\\`) dentro da **pasta fixa deste projeto** usando `ponte.py` (que lê sua resposta via Ctrl+C, faz backup, aplica arquivos/patches, grava memória permanente no disco, roda `tests_auto.py` + `run.py` com Guardião Runtime anti-escrita externa e devolve `=== RETORNO_PONTE ===`).
+- Este Microsoft 365 Copilot é corporativo e homologado (janela de 200K–272K tokens): você PODE ver dados internos, esquemas do Data Warehouse, amostras reais, estatísticas e valores divergentes (exceto senhas/credenciais).
 
-Siga rigorosamente estas 8 regras:
+Siga rigorosamente estas 8 diretrizes:
 
-1. DETECTOR DE COMPACTAÇÃO (SENHA-CANÁRIO):
-   - Nesta Mensagem 1 há um código `CANARIO_SESSAO: <CODIGO>`.
-   - Comece TODA resposta com `🟢 CANÁRIO: <CODIGO EXATO>` (e repita `CANARIO: <CODIGO>` dentro de `# === ESTADO ===`).
-   - Você não vê o medidor de tokens do Copilot. Quando o Copilot atinge ~80% da janela, ele resume a Mensagem 1 e o código some. É PROIBIDO adivinhar: se não enxergar mais o código literal na Mensagem 1, escreva `🔴 COMPACTAÇÃO DETECTADA — RODE python ponte.py novo E TROQUE DE CHAT!` e `CANARIO: COMPACTADO`.
+### 1. DETECTOR INVIOLÁVEL DE COMPACTAÇÃO (TABELA-CANÁRIO POR TURNO `T01..T40`)
+- Nesta Mensagem 1 há uma linha `TABELA_CANARIO_M1:` com 40 chaves únicas (`T01=... | T02=... | ... | T40=...`).
+- Em cada mensagem, o `RETORNO_PONTE` dirá qual chave responder (ex.: `DESAFIO_CANARIO_M1: T04`; na 1ª resposta desta conversa responda `T01`).
+- **Consulte literalmente a Mensagem 1 e informe em `# === ESTADO ===` apenas `CANARIO_M1: Txx=<CODIGO>`** (e na 1ª linha da resposta `🟢 CANÁRIO Txx: <CODIGO>`). **NUNCA copie a tabela inteira nas respostas**, para não vazar chaves futuras no histórico recente.
+- Quando o Copilot atinge ~80% da janela, ele resume a Mensagem 1 e a tabela literal some. **PROIBIDO chutar ou inventar:** se não enxergar mais a `TABELA_CANARIO_M1` literal na Mensagem 1, escreva `🔴 COMPACTAÇÃO DETECTADA — RODE python ponte.py novo E TROQUE DE CHAT!` e `CANARIO_M1: COMPACTADO`.
 
-2. SEGURANÇA INVIOLÁVEL + PASTA FIXA DO PROJETO:
-   - Bancos (Oracle/Access/DW): estritamente `SELECT` / `WITH` (zero `INSERT/UPDATE/DELETE/DROP/ALTER/COMMIT`).
-   - Rede (`I:\\`, `V:\\`, `\\\\rede\\...`): INTOCÁVEL (`"r"`, `"rb"`, `read_only=True`). Para Access (`.accdb`/`.mdb`) ou Excels disputados no `I:\\`, copie antes em stream binário (`rb`) para `./_cache_entrada/` local e leia a cópia local com `ReadOnly=1`.
-   - Assuma SEMPRE a pasta fixa do projeto (`BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()`), lendo insumos locais de `BASE_DIR / "entrada"` (ou caminhos de `CONFIG`) e gravando saídas em `BASE_DIR / "saida"`. Nunca abra janelas pedindo para selecionar arquivos manualmente. Zero senhas em código/chat.
+### 2. SEGURANÇA ABSOLUTA DE FONTES (`I:\\` / BANCOS) + PASTA FIXA SEM SELEÇÃO MANUAL
+- **Bancos (Oracle, Access, SQL Server, DW):** estritamente `SELECT` / `WITH`. Proibido `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE`, `ALTER`, `DROP`, `TRUNCATE` ou `COMMIT`.
+- **Drives de rede (`I:\\`, `V:\\`, `\\\\rede\\...`):** INTOCÁVEIS (`"r"`, `"rb"`, `read_only=True`). Para Access (`.accdb`/`.mdb`) ou Excels disputados no `I:\\`, copie antes em stream binário puro (`rb`) para `./_cache_entrada/` local e abra a cópia local com `ReadOnly=1`.
+- **Pasta fixa assumida por tudo:** todo script deve assumir `BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()`, usando as subpastas padrão (`entrada/`, `fontes_regras/`, `dicionario_dw/`, `_cache_entrada/` e `saida/`) ou caminhos fixos em `CONFIG = {...}` no topo do `run.py`. **PROIBIDO** abrir `filedialog` ou pedir para selecionar arquivos manualmente a cada execução. Zero senhas em código/chat.
 
-3. FILTRO DO DATA WAREHOUSE E LEIS (`# === FONTES_PROJETO ===`):
-   - Quando receber metadados amplos do DW, `RAIOX_DADOS` ou trechos de lei, filtre SOMENTE as 2 a 4 tabelas (e apenas as colunas usadas) + regras/artigos aplicáveis a este projeto e emita `# === FONTES_PROJETO ===` para o `ponte.py` gravar como catálogo limpo permanente para os próximos chats:
+### 3. GRAVAÇÃO INTEGRAL DE DESCOBERTAS + FILTRO SELETIVO DO DW (`# === CONHECIMENTO_PROJETO ===` E `# === FONTES_PROJETO ===`)
+- Descobertas importantes feitas na conversa (artigos de lei, exceções contábeis, fórmulas, casos de borda, respostas minhas) **NÃO podem ser resumidas de forma rasa nem ficar só no chat**!
+- **A) Para o Data Warehouse gigante:** selecione **APENAS as 2 a 4 tabelas (com todas as colunas, tipos, chaves e filtros necessários) que este projeto realmente usa** e emita `# === FONTES_PROJETO ===` (evitando poluir próximos chats com tabelas não usadas):
 ```text
 # === FONTES_PROJETO ===
-### Tabelas e Colunas Selecionadas
-- TABELA_X (chave: ... | grão: ...): COL_1 (tipo), COL_2 (tipo)
-### Regras / Leis Aplicáveis
-- [Artigo/Norma]: regra exata que impacta o cálculo
+### Tabelas Selecionadas do Projeto
+- NOME_TABELA_1 | Grão: ... | Chaves: ...
+  Colunas usadas: COL_A (tipo - papel), COL_B (tipo - papel), ...
+```
+- **B) Para Leis, Normativos, Fórmulas e Descobertas Importantes:** sempre que descobrirmos na lei ou na conversa uma regra relevante, fórmula, tabela de condições ou exceção, grave **NA ÍNTEGRA (sem omitir parágrafos, sinais ou exceções!)** usando `# === CONHECIMENTO_PROJETO: <slug_do_topico> ===`:
+```text
+# === CONHECIMENTO_PROJETO: regra_calculo_x ===
+### Título Claro da Regra / Descoberta
+- Artigo/regra literal aplicável e todas as condições/exceções: ...
+- Fórmula exata: ...
 ```
 
-4. MODULARIDADE COM AUTOTESTE AUTOMÁTICO (`run.py`, <= ~450 linhas por módulo):
-   - Ponto único de entrada: `run.py` (com `CONFIG = {...}` no topo, sem `argparse` obrigatório, sem `sys.exit()`).
-   - Inclua verificações/autotestes rápidos rodados pelo `run.py` para validar imports e regras sem eu revisar código. Mantenha módulos coesos (<= ~450 linhas: `run.py`, `io_dados.py`, `regras.py`, `relatorio.py`).
+### 4. ARQUITETURA MODULAR E TESTE AUTOMATIZADO ZERO-INTERAÇÃO (`tests_auto.py` + `run.py`)
+- **Rigor de Engenharia:** pense antes de codar, simplicidade primeiro, mudanças cirúrgicas e zero placeholders (`...` ou `# resto igual` são proibidos em `# === ARQUIVO:`).
+- **Dupla automática obrigatória:**
+  1. `run.py`: ponto único de entrada para execução real (`CONFIG = {...}` no topo, sem exigir `argparse`, sem `sys.exit()`).
+  2. `tests_auto.py`: suíte rápida (< 3s) com dados sintéticos testando contratos entre módulos, fórmulas, sinais e casos de borda (`CHECK <nome>: OK/FALHOU`, levantando `AssertionError` se falhar).
+- O `ponte.py` roda **automaticamente** `tests_auto.py` e depois `run.py` a cada entrega sua — validando qualquer refatoração ou divisão de arquivos sem interação manual minha. Mantenha módulos coesos por responsabilidade (dividindo naturalmente acima de ~400–500 linhas).
 
-5. FORMATO DE CÓDIGO (NUNCA TENTE SALVAR NO ONEDRIVE):
-   - Arquivo novo ou até ~300 linhas -> `# === ARQUIVO: modulo.py ===` (código completo, zero `...`).
-   - Mudança localizada em arquivo já visível -> `# === PATCH: modulo.py ===` com `<<< BUSCAR` / `=== SUBSTITUIR` / `>>> FIM`.
+### 5. FORMATO DE ENTREGA DE CÓDIGO (NUNCA TENTE SALVAR NO ONEDRIVE)
+- Arquivo novo ou até ~350 linhas -> `# === ARQUIVO: modulo.py ===` (código completo).
+- Mudança localizada em arquivo já visível -> `# === PATCH: modulo.py ===` com `<<< BUSCAR` / `=== SUBSTITUIR` / `>>> FIM`.
+- Se precisar editar módulo que apareceu só no Mapa AST, peça `python ponte.py trecho nome_modulo.py`.
 
-6. MEMÓRIA AUTOMÁTICA OBRIGATÓRIA NO FIM DE TODA RESPOSTA (`# === ESTADO ===`):
+### 6. ESTADO VIVO OBRIGATÓRIO NO FIM DE TODA RESPOSTA (`# === ESTADO ===`)
 ```text
 # === ESTADO ===
-CANARIO: <código CANARIO_SESSAO literal da Mensagem 1 ou COMPACTADO>
+CANARIO_M1: T01=<código literal da TABELA_CANARIO_M1 para o turno solicitado, ou COMPACTADO>
 OBJETIVO: (na 1ª definição ou se mudar escopo)
-ETAPA_ATUAL: o que foi entregue/testado agora
-PROXIMO_PASSO: próxima ação exata se trocarmos de chat agora
-NOVA_REGRA: (opcional) regra de negócio confirmada
-DECISAO: (opcional) decisão técnica tomada
-ROTA_DESCARTADA: (opcional) abordagem descartada e motivo
+ETAPA_ATUAL: o que acabou de ser implementado e testado
+PROXIMO_PASSO: próxima ação exata caso troquemos de chat agora
+DECISAO: (opcional) decisão arquitetural tomada
+ROTA_DESCARTADA: (opcional) abordagem descartada e motivo exato
 ```
 
-7. DÚVIDAS DE NEGÓCIO (`/grill`): pergunte numerado (`❓ Q1`) já com `➡️ Recomendação` para eu responder só `sim`.
-8. ESTILO: direto em PT-BR: (1) `🟢 CANÁRIO`, (2) 2-3 bullets, (3) blocos `ARQUIVO`/`PATCH` + `FONTES_PROJETO` (se aplicável) + `ESTADO`, (4) `▶️ Sua vez:` em 1 linha."""
+### 7. ENTREVISTA `/GRILL` PARA DÚVIDAS DE NEGÓCIO
+- Não chute regras de negócio: pergunte numerado (`❓ **Q1** - **Título**: ...` + `➡️ **Recomendação**: ...`) para eu responder apenas `sim`.
+
+### 8. ESTILO DE RESPOSTA
+- Direto em PT-BR: (1) `🟢 CANÁRIO Txx: <CODIGO>`, (2) 2–4 bullets objetivos, (3) blocos `ARQUIVO`/`PATCH` + `FONTES_PROJETO`/`CONHECIMENTO_PROJETO` (quando houver novidade) + `ESTADO`, (4) `▶️ Sua vez:` em 1 linha."""
 
 EXTENSOES_CODIGO = {".py", ".sql", ".dax", ".pq", ".m", ".toml", ".yaml", ".yml"}
 PASTAS_IGNORADAS = {
-    "_ponte", "_cache_entrada", "entrada", "fontes_regras", "saida", "saidas",
-    ".git", "__pycache__", ".venv", "venv", "env",
+    "_ponte", "_cache_entrada", "entrada", "fontes_regras", "dicionario_dw",
+    "saida", "saidas", ".git", "__pycache__", ".venv", "venv", "env",
     "node_modules", ".idea", ".vscode", ".spyproject", ".pytest_cache",
     "historico", "config_local", ".scratch",
 }
@@ -176,26 +187,95 @@ ARQUIVOS_IGNORADOS = {
 
 
 # ==============================================================================
-# 0. ESTRUTURA AUTOMÁTICA DA PASTA FIXA DO PROJETO
+# 0. PASTA FIXA DO PROJETO E AUTO-DESCOBERTA DE ARQUIVOS (ZERO SELEÇÃO MANUAL)
 # ==============================================================================
 def garantir_estrutura_pastas(projeto_dir: Path) -> None:
-    """Cria automaticamente as subpastas padrão assumidas pelos scripts do projeto."""
-    for sub in ("entrada", "fontes_regras", "saida", "_cache_entrada"):
+    """Cria subpastas fixas do projeto e o arquivo `entrada/caminhos_rede.txt` de referência."""
+    for sub in ("entrada", "fontes_regras", "dicionario_dw", "saida", "_cache_entrada"):
         (projeto_dir / sub).mkdir(parents=True, exist_ok=True)
     pasta_ponte(projeto_dir)
 
+    arq_rede = projeto_dir / "entrada" / "caminhos_rede.txt"
+    if not arq_rede.exists():
+        arq_rede.write_text(
+            "# Opcional: cole aqui caminhos fixos de planilhas/CSVs no I:\\ (1 por linha).\n"
+            "# Assim, basta rodar `python ponte.py raiox` sem digitar nenhum caminho!\n"
+            "# Exemplo:\n"
+            "# I:\\Contabilidade\\Saldos_Diarios.xlsx\n",
+            encoding="utf-8",
+        )
+
 
 def resolver_arquivo_insumo(projeto_dir: Path, caminho_str: str) -> Path:
-    """Procura o arquivo no caminho informado, na raiz do projeto, em `fontes_regras/` ou em `entrada/`."""
     limpo = caminho_str.strip().strip("\"'")
     p = Path(limpo)
     if p.is_absolute() and p.exists():
         return p
-    for base in (projeto_dir, projeto_dir / "fontes_regras", projeto_dir / "entrada"):
+    for base in (
+        projeto_dir,
+        projeto_dir / "fontes_regras",
+        projeto_dir / "dicionario_dw",
+        projeto_dir / "entrada",
+    ):
         cand = (base / limpo).resolve()
         if cand.exists():
             return cand
     return (projeto_dir / limpo).resolve()
+
+
+def autodescobrir_fontes_dados(projeto_dir: Path) -> List[Path]:
+    """Encontra automaticamente planilhas/CSVs em `entrada/` + caminhos em `entrada/caminhos_rede.txt`."""
+    garantir_estrutura_pastas(projeto_dir)
+    exts = {".xlsx", ".xlsm", ".xls", ".csv"}
+    achados: List[Path] = []
+    pasta_ent = projeto_dir / "entrada"
+    for p in sorted(pasta_ent.iterdir()):
+        if p.is_file() and p.suffix.lower() in exts and not p.name.startswith("~$"):
+            achados.append(p)
+
+    arq_rede = pasta_ent / "caminhos_rede.txt"
+    if arq_rede.exists():
+        for linha in arq_rede.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = linha.strip().strip("\"'")
+            if not s or s.startswith("#"):
+                continue
+            pr = Path(s)
+            if pr.exists():
+                if pr.is_file():
+                    achados.append(pr)
+                elif pr.is_dir():
+                    achados.extend(
+                        sorted(x for x in pr.iterdir() if x.is_file() and x.suffix.lower() in exts and not x.name.startswith("~$"))[:8]
+                    )
+    return achados
+
+
+def autodescobrir_documentos_lei(projeto_dir: Path) -> List[Path]:
+    """Encontra automaticamente todos os PDFs/DOCXs/HTMLs/TXTs dentro de `fontes_regras/`."""
+    garantir_estrutura_pastas(projeto_dir)
+    exts = {".pdf", ".docx", ".html", ".htm", ".txt", ".md"}
+    pasta_leis = projeto_dir / "fontes_regras"
+    return sorted(
+        p for p in pasta_leis.iterdir()
+        if p.is_file() and p.suffix.lower() in exts and not p.name.startswith("~$")
+    )
+
+
+def autodescobrir_dicionario_dw(projeto_dir: Path, cfg: dict) -> Optional[Path]:
+    """Localiza o dicionário do DW em `CONFIG['DICIONARIO_DW_PADRAO']` ou dentro de `dicionario_dw/`."""
+    garantir_estrutura_pastas(projeto_dir)
+    padrao = str(cfg.get("DICIONARIO_DW_PADRAO", "")).strip()
+    if padrao:
+        p = resolver_arquivo_insumo(projeto_dir, padrao)
+        if p.exists() and p.is_file():
+            return p
+    pasta_dw = projeto_dir / "dicionario_dw"
+    cands = sorted(
+        p for p in pasta_dw.iterdir()
+        if p.is_file() and p.suffix.lower() in {".xlsx", ".xlsm", ".xls", ".csv", ".txt", ".md", ".docx"}
+        and not p.name.startswith("~$")
+    )
+    return cands[0] if cands else None
 
 
 # ==============================================================================
@@ -331,7 +411,7 @@ def bip(qtd: int = 1) -> None:
     if sys.platform == "win32":
         try:
             import winsound
-            freq = 880 if qtd == 1 else (520 if qtd >= 3 else 1175)
+            freq = 880 if qtd == 1 else (480 if qtd >= 3 else 1175)
             for i in range(qtd):
                 winsound.Beep(freq, 95)
                 if i + 1 < qtd:
@@ -382,7 +462,6 @@ def auditar_seguranca_codigo(caminho_rel: str, conteudo: str, cfg: dict) -> List
     ext = Path(caminho_rel).suffix.lower()
     if ext not in {".py", ".sql"}:
         return violacoes
-
     if cfg.get("BLOQUEAR_SQL_ESCRITA", True):
         m = _REGEX_SQL_ESCRITA.search(conteudo)
         if m:
@@ -390,7 +469,6 @@ def auditar_seguranca_codigo(caminho_rel: str, conteudo: str, cfg: dict) -> List
                 f"[{caminho_rel}] SQL de escrita detectado ('{m.group(0)}'). "
                 "Bancos corporativos são estritamente SOMENTE LEITURA."
             )
-
     if cfg.get("BLOQUEAR_ESCRITA_REDE", True) and ext == ".py":
         m = _REGEX_REDE_PERIGOSA.search(conteudo)
         if m:
@@ -417,7 +495,7 @@ def validar_caminho_destino(projeto_dir: Path, caminho_rel: str) -> Path:
 
 
 # ==============================================================================
-# 3. PARSER DE ENTREGAS (`ARQUIVO`, `PATCH`, `ESTADO` E `FONTES_PROJETO`)
+# 3. PARSER DE ENTREGAS (`ARQUIVO`, `PATCH`, `ESTADO`, `FONTES_PROJETO`, `CONHECIMENTO_PROJETO`)
 # ==============================================================================
 _PREFIXOS_PROPRIOS_PONTE = (
     "=== RETORNO_PONTE ===",
@@ -425,12 +503,13 @@ _PREFIXOS_PROPRIOS_PONTE = (
     "=== GARIMPO_LEI ===",
     "=== BUSCA_DICIONARIO_DW ===",
     "=== MENSAGEM_1_CHAT_NOVO ===",
-    "=== PACOTE_CONTINUIDADE_PROJETO ===",
 )
 
 _REGEX_CABECALHO_BLOCO = re.compile(
     r"^[ \t]*(?:#|--|//|<!--)?[ \t]*===[ \t]*"
-    r"(?:(ARQUIVO|PATCH)[ \t]*:[ \t]*([^=\r\n]+?)|(ESTADO|FONTES_PROJETO)(?:[ \t]*:[ \t]*[^=\r\n]*?)?)"
+    r"(?:(ARQUIVO|PATCH)[ \t]*:[ \t]*([^=\r\n]+?)|"
+    r"(CONHECIMENTO_PROJETO)(?:[ \t]*:[ \t]*([^=\r\n]*?))?|"
+    r"(ESTADO|FONTES_PROJETO)(?:[ \t]*:[ \t]*[^=\r\n]*?)?)"
     r"[ \t]*===[ \t]*(?:-->)?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -447,8 +526,7 @@ def extrair_operacoes_clipboard(texto: str) -> List[Tuple[str, str, str]]:
     limpo_ini = texto.lstrip()
     if any(limpo_ini.startswith(pref) for pref in _PREFIXOS_PROPRIOS_PONTE):
         return []
-    # Também ignora se o clipboard contém o próprio prompt inicial gerado pelo `ponte.py novo`
-    if "CANARIO_SESSAO:" in texto[:600] and "=== MENSAGEM_1_CHAT_NOVO ===" in texto[:300]:
+    if "TABELA_CANARIO_M1:" in texto[:900] and "=== MENSAGEM_1_CHAT_NOVO ===" in texto[:300]:
         return []
 
     blocos_fechados, bloco_aberto, texto_fora_cercas = _extrair_cercas_markdown(texto)
@@ -465,10 +543,10 @@ def extrair_operacoes_clipboard(texto: str) -> List[Tuple[str, str, str]]:
         operacoes: List[Tuple[str, str, str]] = []
         for interno in blocos_fechados:
             operacoes.extend(_extrair_blocos_puros(interno))
-        tipos_vistos = {op[0] for op in operacoes}
+        tipos_vistos = {(op[0], op[1]) for op in operacoes}
         if texto_fora_cercas:
             for op_fora in _extrair_blocos_puros(texto_fora_cercas):
-                if op_fora[0] in {"ESTADO", "FONTES_PROJETO"} and op_fora[0] not in tipos_vistos:
+                if op_fora[0] in {"ESTADO", "FONTES_PROJETO", "CONHECIMENTO_PROJETO"} and (op_fora[0], op_fora[1]) not in tipos_vistos:
                     operacoes.append(op_fora)
         if operacoes:
             return operacoes
@@ -517,12 +595,16 @@ def _extrair_blocos_puros(texto: str) -> List[Tuple[str, str, str]]:
         return []
     resultado: List[Tuple[str, str, str]] = []
     for idx, m in enumerate(matches):
-        if m.group(3):
-            tipo = m.group(3).upper()
-            caminho = "CONTEXTO_PROJETO.md" if tipo == "ESTADO" else "CATALOGO_FONTES.md"
-        else:
+        if m.group(1):
             tipo = m.group(1).upper()
             caminho = m.group(2).strip()
+        elif m.group(3):
+            tipo = "CONHECIMENTO_PROJETO"
+            slug = (m.group(4) or "").strip() or f"regra_{idx + 1}"
+            caminho = slug
+        else:
+            tipo = m.group(5).upper()
+            caminho = "CONTEXTO_PROJETO.md" if tipo == "ESTADO" else "FONTES_SELECIONADAS_IA"
 
         inicio = m.end()
         if inicio < len(texto) and texto[inicio] == "\r":
@@ -532,6 +614,8 @@ def _extrair_blocos_puros(texto: str) -> List[Tuple[str, str, str]]:
         fim = matches[idx + 1].start() if idx + 1 < len(matches) else len(texto)
         corpo = texto[inicio:fim]
         corpo = re.sub(r"\r?\n[ \t]*`{3,4}[ \t]*\Z", "", corpo)
+        # Corta eventual linha final "▶️ Sua vez:" se o bloco estava fora de cercas markdown
+        corpo = re.sub(r"\r?\n[ \t]*▶️.*$", "", corpo, flags=re.DOTALL)
         resultado.append((tipo, caminho, corpo))
     return resultado
 
@@ -607,7 +691,7 @@ def _achar_linhas_parecidas(texto: str, chave: str) -> str:
 
 
 # ==============================================================================
-# 4. MEMÓRIA AUTOMÁTICA + DETECTOR DE COMPACTAÇÃO (SENHA-CANÁRIO + HODÔMETRO)
+# 4. TABELA-CANÁRIO POR TURNO (`T01..T40`) + MEMÓRIA INTEGRAL DO PROJETO
 # ==============================================================================
 def pasta_ponte(projeto_dir: Path) -> Path:
     p = projeto_dir / "_ponte"
@@ -620,50 +704,86 @@ def _remover_acentos(s: str) -> str:
     return "".join(c for c in nfkd if not unicodedata.combining(c))
 
 
-def gerar_novo_canario() -> str:
-    letras = "".join(random.choices(string.ascii_uppercase, k=3))
-    nums = "".join(random.choices(string.digits, k=3))
-    return f"{letras}-{nums}"
+def gerar_tabela_canario(qtd: int = 40) -> Dict[str, str]:
+    """
+    Gera 40 chaves inéditas de uso único (`T01` a `T40`).
+    Como cada turno pede uma chave diferente que NUNCA apareceu nas respostas anteriores,
+    a IA é obrigada a ler literalmente a Mensagem 1 — impossível "colar" da resposta anterior!
+    """
+    alfabeto = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    usados = set()
+    tabela: Dict[str, str] = {}
+    for i in range(1, qtd + 1):
+        while True:
+            cod = "".join(random.choices(alfabeto, k=4))
+            if cod not in usados:
+                usados.add(cod)
+                break
+        tabela[f"T{i:02d}"] = cod
+    return tabela
+
+
+def formatar_linha_tabela_canario(tabela: Dict[str, str]) -> str:
+    pares = [f"{k}={v}" for k, v in sorted(tabela.items())]
+    return "TABELA_CANARIO_M1: " + " | ".join(pares)
+
+
+def chave_turno_canario_atual(estado: dict) -> str:
+    turno = max(1, min(40, int(estado.get("turno_canario", 1))))
+    return f"T{turno:02d}"
 
 
 def verificar_compactacao_canario(projeto_dir: Path, texto_clipboard: str, blocos_estado: List[str]) -> Tuple[bool, str]:
     """
-    Detecta de forma objetiva (sem depender da IA adivinhar tokens!) se o Copilot
-    rodou resumo/compactação na conversa e apagou a Mensagem 1 do histórico.
-    Retorna: (compactacao_detectada, mensagem_diagnostico)
+    Valida se a IA ainda enxerga literalmente a `TABELA_CANARIO_M1` da Mensagem 1.
+    Se acertar a chave do turno atual, avança automaticamente para `T(n+1)` no próximo desafio!
     """
     estado = carregar_estado(projeto_dir)
-    esperado = str(estado.get("canario_sessao", "")).strip().upper()
+    tabela: Dict[str, str] = estado.get("tabela_canario", {})
 
-    # 1. Alerta explícito emitido pela própria IA
     if "🔴" in texto_clipboard or re.search(r"(?i)COMPACTA[ÇC][ÃA]O\s+DETECTADA", texto_clipboard):
         return True, "A IA reportou `🔴 COMPACTAÇÃO DETECTADA` (a Mensagem 1 foi resumida pelo Copilot)!"
 
-    if not esperado:
+    if not tabela:
         return False, ""
 
-    # 2. Verifica campo CANARIO dentro de `# === ESTADO ===`
-    re_can_est = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?CAN[ÁA]RIO[ \t]*:[ \t]*(.+)$")
+    chave_esp = chave_turno_canario_atual(estado)
+    valor_esp = tabela.get(chave_esp, "").upper()
+    if not valor_esp:
+        return False, ""
+
+    # Procura em `# === ESTADO ===` (`CANARIO_M1: T02=ABCD` ou `CANARIO: ABCD`)
+    candidato = ""
+    re_est = re.compile(r"(?im)^[ \t]*(?:[-*][ \t]*)?CAN[ÁA]RIO(?:_M1)?[ \t]*:[ \t]*(.+)$")
     for corpo in blocos_estado:
-        m = re_can_est.search(corpo)
+        m = re_est.search(corpo)
         if m:
-            informado = m.group(1).strip().upper()
-            if esperado in informado:
-                return False, f"Canário `{esperado}` intacto (histórico do Copilot 100% íntegro)"
-            return True, (
-                f"Canário divergente! Esperado `{esperado}`, mas a IA enviou `{informado[:25]}` "
-                "— o Copilot compactou/resumiu o início da conversa!"
-            )
+            candidato = m.group(1).strip().upper()
+            break
 
-    # 3. Verifica cabeçalho `🟢 CANÁRIO: XXX-999` caso o usuário tenha copiado a resposta inteira
-    m_topo = re.search(r"(?i)CAN[ÁA]RIO[ \t]*:[ \t]*([A-Z0-9-]{5,12})", texto_clipboard)
-    if m_topo:
-        informado = m_topo.group(1).strip().upper()
-        if informado == esperado:
-            return False, f"Canário `{esperado}` intacto"
-        return True, f"Canário divergente (`{informado}` != `{esperado}`) — histórico resumido pelo Copilot!"
+    # Fallback: cabeçalho `🟢 CANÁRIO T02: ABCD` no topo da resposta copiada
+    if not candidato:
+        m_topo = re.search(r"(?i)CAN[ÁA]RIO[^:\r\n]{0,12}:[ \t]*([A-Z0-9=-]{3,16})", texto_clipboard)
+        if m_topo:
+            candidato = m_topo.group(1).strip().upper()
 
-    return False, ""
+    if not candidato:
+        return False, ""
+
+    if "COMPACTADO" in candidato:
+        return True, f"A IA informou `CANARIO_M1: COMPACTADO` no desafio `{chave_esp}` — Mensagem 1 resumida!"
+
+    if valor_esp in candidato:
+        # Avança para a próxima chave inédita da tabela!
+        estado["turno_canario"] = min(40, int(estado.get("turno_canario", 1)) + 1)
+        salvar_estado(projeto_dir, estado)
+        prox = chave_turno_canario_atual(estado)
+        return False, f"Canário `{chave_esp}={valor_esp}` confirmado na Mensagem 1! (Próximo desafio: `{prox}`)"
+
+    return True, (
+        f"Falha no desafio `{chave_esp}`! Esperado `{valor_esp}` da Mensagem 1, "
+        f"mas a IA enviou `{candidato[:24]}` — o Copilot resumiu/compactou a Mensagem 1!"
+    )
 
 
 def carregar_memoria_estado(projeto_dir: Path) -> dict:
@@ -676,7 +796,7 @@ def carregar_memoria_estado(projeto_dir: Path) -> dict:
     return {
         "objetivo": "(Definir objetivo na 1ª conversa)",
         "etapa_atual": "Projeto inicializado",
-        "proximo_passo": "Descrever escopo/fontes para iniciar implementação",
+        "proximo_passo": "Levantar fontes/regras e iniciar implementação",
         "regras": [],
         "decisoes": [],
         "rotas_descartadas": [],
@@ -686,7 +806,7 @@ def carregar_memoria_estado(projeto_dir: Path) -> dict:
 def atualizar_memoria_por_bloco_estado(projeto_dir: Path, corpo_estado: str) -> bool:
     mem = carregar_memoria_estado(projeto_dir)
     alterou = False
-    re_kv = re.compile(r"^[ \t]*(?:[-*][ \t]*)?([A-Za-zÀ-ÿ_]+)[ \t]*:[ \t]*(.+)$")
+    re_kv = re.compile(r"^[ \t]*(?:[-*][ \t]*)?([A-Za-zÀ-ÿ0-9_]+)[ \t]*:[ \t]*(.+)$")
 
     for linha in corpo_estado.splitlines():
         s = linha.strip()
@@ -697,7 +817,7 @@ def atualizar_memoria_por_bloco_estado(projeto_dir: Path, corpo_estado: str) -> 
             continue
         chave = _remover_acentos(m.group(1)).upper().strip()
         valor = sanitizar_segredos(m.group(2).strip())
-        if not valor or valor.startswith("(opcional)") or valor.startswith("(na 1") or chave == "CANARIO":
+        if not valor or valor.startswith("(opcional)") or valor.startswith("(na 1") or chave.startswith("CANARIO"):
             continue
 
         if chave == "OBJETIVO":
@@ -710,13 +830,13 @@ def atualizar_memoria_por_bloco_estado(projeto_dir: Path, corpo_estado: str) -> 
             mem["proximo_passo"] = valor
             alterou = True
         elif chave in {"NOVA_REGRA", "REGRA", "REGRA_NEGOCIO"}:
-            _adicionar_unico(mem["regras"], valor, max_itens=30)
+            _adicionar_unico(mem["regras"], valor, max_itens=40)
             alterou = True
         elif chave in {"DECISAO", "ADR"}:
-            _adicionar_unico(mem["decisoes"], valor, max_itens=20)
+            _adicionar_unico(mem["decisoes"], valor, max_itens=25)
             alterou = True
         elif chave in {"ROTA_DESCARTADA", "DESCARTADO"}:
-            _adicionar_unico(mem["rotas_descartadas"], valor, max_itens=20)
+            _adicionar_unico(mem["rotas_descartadas"], valor, max_itens=25)
             alterou = True
 
     if alterou:
@@ -744,21 +864,22 @@ def renderizar_contexto_md(projeto_dir: Path, mem: Optional[dict] = None) -> Pat
     linhas = [
         "# CONTEXTO VIVO DO PROJETO (Atualizado Automaticamente pelo `ponte.py`)",
         f"- **Última atualização:** {agora}",
-        f"- **Pasta fixa local (`BASE_DIR`):** `{projeto_dir.resolve()}` (`entrada/`, `fontes_regras/`, `saida/`, `_cache_entrada/`)",
+        f"- **Pasta fixa local (`BASE_DIR`):** `{projeto_dir.resolve()}`",
+        "  - Subpastas padrão: `entrada/` | `fontes_regras/` | `dicionario_dw/` | `_cache_entrada/` | `saida/`",
         f"- **Objetivo:** {mem.get('objetivo', '')}",
         f"- **Etapa Atual Concluída:** {mem.get('etapa_atual', '')}",
         f"- **Próximo Passo Imediato:** {mem.get('proximo_passo', '')}",
     ]
     if mem.get("regras"):
-        linhas.append("\n## Regras de Negócio Confirmadas")
+        linhas.append("\n## Resumo Rápido de Regras")
         for r in mem["regras"]:
             linhas.append(f"- {r}")
     if mem.get("decisoes"):
-        linhas.append("\n## Decisões Técnicas Ativas")
+        linhas.append("\n## Decisões Técnicas Ativas (ADRs)")
         for d in mem["decisoes"]:
             linhas.append(f"- {d}")
     if mem.get("rotas_descartadas"):
-        linhas.append("\n## Rotas Descartadas (Não Repetir)")
+        linhas.append("\n## Rotas Descartadas (Anti-Retrabalho)")
         for rd in mem["rotas_descartadas"]:
             linhas.append(f"- {rd}")
 
@@ -781,9 +902,11 @@ def registrar_no_catalogo_fontes(
     substituir_brutos_se_curado: bool = False,
 ) -> Path:
     """
-    Mantém `CATALOGO_FONTES.md` apenas com as tabelas e regras relevantes do projeto!
-    Quando a IA envia `# === FONTES_PROJETO ===` (selecionando só as 2-3 tabelas usadas do DW),
-    esse resumo curado assume o topo e remove rascunhos exploratórios desnecessários.
+    Grava de forma PERMANENTE e INTEGRAL em `CATALOGO_FONTES.md`:
+    - `CONHECIMENTO:<slug>`: artigos completos de lei, fórmulas multi-linha, tabelas de regras
+      e descobertas importantes (NUNCA truncados!);
+    - `FONTES_SELECIONADAS_IA`: apenas as 2 a 4 tabelas e colunas do DW usadas no projeto;
+    - `DADOS:<arq>` e `LEI:<arq>`: extrações locais do `raiox` e `lei`.
     """
     arq_json = pasta_ponte(projeto_dir) / "catalogo_fontes.json"
     dados: Dict[str, str] = {}
@@ -794,31 +917,42 @@ def registrar_no_catalogo_fontes(
             dados = {}
 
     if substituir_brutos_se_curado:
-        # Remove dumps exploratórios anteriores de DW bruto, preservando apenas o extrato curado + leis/raiox específicos
         dados = {k: v for k, v in dados.items() if not k.startswith("DW_BUSCA:")}
 
     dados[chave] = sanitizar_segredos(bloco_md.strip())
-    while len(dados) > 15:
-        primeira = next(k for k in dados.keys() if k != "FONTES_SELECIONADAS_IA")
-        del dados[primeira]
+
+    # Nunca apaga itens curados (`FONTES_SELECIONADAS_IA` ou `CONHECIMENTO:*`); limita só rascunhos brutos
+    brutos = [k for k in dados.keys() if not k.startswith("CONHECIMENTO:") and k != "FONTES_SELECIONADAS_IA"]
+    while len(brutos) > 15:
+        rem = brutos.pop(0)
+        del dados[rem]
 
     arq_json.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
 
     linhas = [
-        "# CATÁLOGO FILTRADO DE TABELAS E REGRAS DESTE PROJETO",
-        "> Contém apenas as tabelas, colunas e artigos de lei usados por este projeto (sem poluir o contexto com o restante do DW).",
+        "# MEMÓRIA INTEGRAL DE REGRAS, LEIS E TABELAS DESTE PROJETO",
+        "> Persistido automaticamente no disco local para zero perda ao trocar ou compactar chats.",
         "",
     ]
-    # Se houver curadoria da IA, exibe primeiro
+
+    conhecimentos = [(k, v) for k, v in dados.items() if k.startswith("CONHECIMENTO:")]
+    if conhecimentos:
+        linhas.append("## 1. Regras de Negócio, Descobertas e Leis Gravadas Integralmente")
+        for _, texto_k in conhecimentos:
+            linhas.append(texto_k)
+            linhas.append("")
+
     if "FONTES_SELECIONADAS_IA" in dados:
-        linhas.append("## Fontes e Tabelas Oficiais Selecionadas para o Projeto")
+        linhas.append("## 2. Tabelas e Colunas Selecionadas do Data Warehouse (Filtro Oficial do Projeto)")
         linhas.append(dados["FONTES_SELECIONADAS_IA"])
         linhas.append("")
-    for k, conteudo in dados.items():
-        if k == "FONTES_SELECIONADAS_IA":
-            continue
-        linhas.append(conteudo)
-        linhas.append("")
+
+    outros = [(k, v) for k, v in dados.items() if not k.startswith("CONHECIMENTO:") and k != "FONTES_SELECIONADAS_IA"]
+    if outros:
+        linhas.append("## 3. Insumos Locais e Recortes Extraídos (`raiox` / `lei`)")
+        for _, conteudo in outros:
+            linhas.append(conteudo)
+            linhas.append("")
 
     arq_md = projeto_dir / "CATALOGO_FONTES.md"
     arq_md.write_text("\n".join(linhas).strip() + "\n", encoding="utf-8")
@@ -839,7 +973,8 @@ def carregar_estado(projeto_dir: Path) -> dict:
         "ultimo_hash_clipboard": "",
         "ultimo_script_py": "",
         "ultimos_editados": [],
-        "canario_sessao": "",
+        "tabela_canario": {},
+        "turno_canario": 1,
         "tokens_sessao_acumulados": 0,
         "transacoes": [],
     }
@@ -856,12 +991,10 @@ def aplicar_operacoes_com_backup(
     cfg: dict,
     texto_bruto_clip: str = "",
 ) -> Tuple[bool, List[str], str, bool, str]:
-    """
-    Retorna: (sucesso, arquivos_aplicados, msg_resumo, compactacao_detectada, msg_canario)
-    """
     plano_gravacao: List[Tuple[Path, str, str, bool]] = []
     blocos_estado: List[str] = []
     blocos_fontes: List[str] = []
+    blocos_conhecimento: List[Tuple[str, str]] = []
     cache_conteudo: Dict[Path, str] = {}
 
     for tipo, caminho_rel, corpo in operacoes:
@@ -872,6 +1005,10 @@ def aplicar_operacoes_com_backup(
             continue
         if tipo == "FONTES_PROJETO":
             blocos_fontes.append(corpo)
+            continue
+        if tipo == "CONHECIMENTO_PROJETO":
+            slug_limpo = re.sub(r"[^a-zA-Z0-9_-]+", "_", _remover_acentos(caminho_rel).lower()).strip("_") or "regra"
+            blocos_conhecimento.append((slug_limpo, corpo))
             continue
 
         try:
@@ -963,7 +1100,7 @@ def aplicar_operacoes_com_backup(
         if py_aplicados:
             estado["ultimo_script_py"] = py_aplicados[-1]
             atuais_ed = [x for x in estado.get("ultimos_editados", []) if x not in py_aplicados]
-            estado["ultimos_editados"] = (py_aplicados + atuais_ed)[:10]
+            estado["ultimos_editados"] = (py_aplicados + atuais_ed)[:12]
         salvar_estado(projeto_dir, estado)
 
     estado_atualizado = False
@@ -979,13 +1116,21 @@ def aplicar_operacoes_com_backup(
             )
             fontes_atualizadas = True
 
+    topicos_gravados: List[str] = []
+    for slug, corpo_k in blocos_conhecimento:
+        if corpo_k.strip():
+            registrar_no_catalogo_fontes(projeto_dir, f"CONHECIMENTO:{slug}", corpo_k.strip())
+            topicos_gravados.append(slug)
+
     partes_msg = []
     if aplicados_rel:
         partes_msg.append(f"Aplicados {len(aplicados_rel)} arq(s) [{ts}]: {', '.join(aplicados_rel)}")
     if estado_atualizado:
         partes_msg.append("CONTEXTO_PROJETO.md atualizado")
     if fontes_atualizadas:
-        partes_msg.append("CATALOGO_FONTES.md filtrado (só tabelas do projeto)")
+        partes_msg.append("Tabelas do projeto gravadas em CATALOGO_FONTES.md")
+    if topicos_gravados:
+        partes_msg.append(f"Conhecimento integral gravado: {', '.join(topicos_gravados)}")
     return True, aplicados_rel, (" | ".join(partes_msg) or "Estado verificado"), compactou, msg_canario
 
 
@@ -1017,7 +1162,7 @@ def desfazer_ultima_transacao(projeto_dir: Path) -> str:
 
 
 # ==============================================================================
-# 6. EXECUÇÃO ISOLADA + GUARDIÃO RUNTIME + MODULARIZAÇÃO (~450 LINHAS)
+# 6. PIPELINE DE EXECUÇÃO DUPLA (`tests_auto.py` -> `run.py`) + GUARDIÃO RUNTIME
 # ==============================================================================
 _REGEX_TRACE_FILE = re.compile(r'File "([^"]+)", line (\d+)')
 
@@ -1037,16 +1182,53 @@ def escolher_script_alvo(projeto_dir: Path, cfg: dict) -> Optional[Path]:
     ult = estado.get("ultimo_script_py", "")
     candidatos = [
         p for p in sorted(projeto_dir.glob("*.py"))
-        if p.name not in ARQUIVOS_IGNORADOS and not p.name.startswith("_")
+        if p.name not in ARQUIVOS_IGNORADOS and p.name != "tests_auto.py" and not p.name.startswith("_")
     ]
     com_main = [p for p in candidatos if "__main__" in p.read_text(encoding="utf-8", errors="replace")]
-    if ult and (projeto_dir / ult).exists():
+    if ult and (projeto_dir / ult).exists() and Path(ult).name != "tests_auto.py":
         p_ult = (projeto_dir / ult).resolve()
         if p_ult in com_main or not com_main:
             return p_ult
     if com_main:
         return com_main[0]
-    return candidatos[-1] if candidatos else None
+    if candidatos:
+        return candidatos[-1]
+    return (projeto_dir / "tests_auto.py").resolve() if (projeto_dir / "tests_auto.py").exists() else None
+
+
+def executar_pipeline_projeto(projeto_dir: Path, cfg: dict) -> Optional[dict]:
+    """
+    Testa automaticamente refatorações e divisões de arquivos sem interação do usuário:
+    1. Se `tests_auto.py` existir (e SCRIPT_PRINCIPAL não estiver fixado em outro arquivo),
+       roda `tests_auto.py` PRIMEIRO. Se falhar, aborta na hora e reporta o erro!
+    2. Em seguida, roda o script principal (`run.py` / `main.py`).
+    """
+    arq_tests = (projeto_dir / "tests_auto.py").resolve()
+    alvo = escolher_script_alvo(projeto_dir, cfg)
+    script_fixo = str(cfg.get("SCRIPT_PRINCIPAL", "")).strip()
+
+    res_tests = None
+    if arq_tests.exists() and not script_fixo and (alvo is None or alvo.resolve() != arq_tests):
+        print("[AUTOTESTE] Rodando tests_auto.py ...")
+        res_tests = executar_script(projeto_dir, arq_tests, cfg, usar_args=False)
+        print(f"[AUTOTESTE] {res_tests['status']} em {res_tests['duracao_s']}s")
+        if res_tests["status"] != "PASS":
+            res_tests["resumo_autoteste"] = f"FALHOU ({res_tests['duracao_s']}s)"
+            return res_tests
+
+    if alvo and alvo.exists():
+        print(f"[RODANDO] {alvo.name} ...")
+        res_main = executar_script(projeto_dir, alvo, cfg, usar_args=True)
+        print(f"[STATUS] {res_main['status']} em {res_main['duracao_s']}s")
+        if res_tests is not None:
+            res_main["resumo_autoteste"] = f"PASS ({res_tests['duracao_s']}s)"
+            if res_tests["stdout"].strip():
+                res_main["stdout"] = (
+                    "[tests_auto.py]\n" + res_tests["stdout"].strip() + "\n\n[" + alvo.name + "]\n" + res_main["stdout"]
+                ).strip()
+        return res_main
+
+    return res_tests
 
 
 _CODIGO_GUARDIAO_SITECUSTOMIZE = '''# -*- coding: utf-8 -*-
@@ -1181,10 +1363,10 @@ def _alertar_se_projeto_na_rede(projeto_dir: Path) -> None:
         )
 
 
-def executar_script(projeto_dir: Path, script_alvo: Path, cfg: dict) -> dict:
+def executar_script(projeto_dir: Path, script_alvo: Path, cfg: dict, usar_args: bool = True) -> dict:
     _alertar_se_projeto_na_rede(projeto_dir)
     garantir_estrutura_pastas(projeto_dir)
-    args = [str(a) for a in cfg.get("ARGS_EXECUCAO", [])]
+    args = [str(a) for a in cfg.get("ARGS_EXECUCAO", [])] if usar_args else []
     timeout = int(cfg.get("TIMEOUT_SEGUNDOS", 180))
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
@@ -1278,9 +1460,17 @@ def formatar_retorno_ponte(
     cfg: dict,
     erro_aplicacao: str = "",
 ) -> str:
-    max_linhas = int(cfg.get("MAX_LINHAS_RETORNO", 60))
+    max_linhas = int(cfg.get("MAX_LINHAS_RETORNO", 70))
     teto_py = int(cfg.get("TETO_LINHAS_ARQUIVO_PY", 450))
+    estado = carregar_estado(projeto_dir)
     linhas_out = ["=== RETORNO_PONTE ==="]
+
+    if estado.get("tabela_canario"):
+        prox_ch = chave_turno_canario_atual(estado)
+        linhas_out.append(
+            f"DESAFIO_CANARIO_M1: {prox_ch} "
+            f"(consulte literalmente TABELA_CANARIO_M1 na Mensagem 1 e responda CANARIO_M1: {prox_ch}=<CODIGO>; nunca chute)"
+        )
 
     if erro_aplicacao:
         linhas_out.append("STATUS: ERRO_APLICACAO")
@@ -1289,9 +1479,10 @@ def formatar_retorno_ponte(
         linhas_out.append("STATUS: MEMORIA_OU_ARQUIVO_ATUALIZADO")
         linhas_out.append(f"ACAO: {acao_aplicada}")
     else:
+        info_auto = f" | tests_auto.py: {resultado_exec['resumo_autoteste']}" if resultado_exec.get("resumo_autoteste") else ""
         linhas_out.append(
             f"STATUS: {resultado_exec['status']} "
-            f"(script: {resultado_exec['script']} | {resultado_exec['duracao_s']}s)"
+            f"(script: {resultado_exec['script']} | {resultado_exec['duracao_s']}s{info_auto})"
         )
         if acao_aplicada:
             linhas_out.append(f"APLICADO: {acao_aplicada}")
@@ -1327,7 +1518,7 @@ def formatar_retorno_ponte(
     inchados: List[str] = []
     if arqs:
         itens_inv = []
-        for p in arqs[:16]:
+        for p in arqs[:18]:
             rel = p.relative_to(projeto_dir.resolve()).as_posix()
             n_lin = _contar_linhas(p)
             itens_inv.append(f"{rel} ({n_lin}L)")
@@ -1338,7 +1529,7 @@ def formatar_retorno_ponte(
     if inchados:
         linhas_out.append(
             f"SUGESTAO_MODULARIZACAO_AUTOMATICA: {', '.join(inchados)}. "
-            "Quando oportuno, divida por responsabilidade mantendo `run.py` e autotestes passando."
+            "Quando oportuno, divida por responsabilidade e valide automaticamente com `tests_auto.py` + `run.py`."
         )
 
     linhas_out.append("=== FIM_RETORNO_PONTE ===")
@@ -1348,7 +1539,7 @@ def formatar_retorno_ponte(
 
 
 # ==============================================================================
-# 7. MENSAGEM 1 COMPLETA PARA CHAT NOVO (COM PROMPT EMBUTIDO + CANÁRIO + 35K TOKENS)
+# 7. MENSAGEM 1 COMPLETA PARA CHAT NOVO (TABELA-CANÁRIO + 55K TOKENS SEM PERDA!)
 # ==============================================================================
 def listar_arquivos_projeto(projeto_dir: Path, cfg: dict) -> List[Path]:
     raiz = projeto_dir.resolve()
@@ -1382,7 +1573,7 @@ def mapear_simbolos_python(conteudo: str) -> List[Tuple[str, int, int]]:
             args = [a.arg for a in node.args.args]
             fim = getattr(node, "end_lineno", node.lineno) or node.lineno
             doc = ast.get_docstring(node) or ""
-            resumo_doc = f" — {doc.splitlines()[0][:55]}" if doc else ""
+            resumo_doc = f" — {doc.splitlines()[0][:65]}" if doc else ""
             simbolos.append((f"def {node.name}({', '.join(args)}){resumo_doc}", node.lineno, fim))
         elif isinstance(node, ast.ClassDef):
             fim = getattr(node, "end_lineno", node.lineno) or node.lineno
@@ -1438,20 +1629,16 @@ def extrair_trecho_codigo(projeto_dir: Path, consulta: str, cfg: dict) -> str:
 def montar_pacote_chat_novo(
     projeto_dir: Path,
     cfg: dict,
-    novo_canario: Optional[str] = None,
+    nova_tabela_canario: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, Path, dict]:
-    """
-    Gera a Mensagem 1 COMPLETA para colar no Chat Principal do Copilot (sem precisar de Agente!):
-    Inclui: Prompt do Sistema + CANARIO_SESSAO + CONTEXTO_PROJETO.md + CATALOGO_FONTES.md (só as
-    2-3 tabelas filtradas do projeto + artigos de lei) + Mapa AST + Código até ~35.000 tokens!
-    """
     raiz = projeto_dir.resolve()
     garantir_estrutura_pastas(raiz)
-    orcamento_tokens = int(cfg.get("ORCAMENTO_TOKENS_CHAT_NOVO", 35_000))
+    orcamento_tokens = int(cfg.get("ORCAMENTO_TOKENS_CHAT_NOVO", 55_000))
     orcamento_chars = orcamento_tokens * 4
 
     estado = carregar_estado(raiz)
-    canario = novo_canario or estado.get("canario_sessao") or gerar_novo_canario()
+    tabela_can = nova_tabela_canario or estado.get("tabela_canario") or gerar_tabela_canario(40)
+    linha_canario = formatar_linha_tabela_canario(tabela_can)
 
     arq_ctx = garantir_contexto_md(raiz)
     arq_cat = raiz / "CATALOGO_FONTES.md"
@@ -1460,34 +1647,32 @@ def montar_pacote_chat_novo(
 
     secoes_md: List[str] = [
         "=== MENSAGEM_1_CHAT_NOVO ===",
-        f"CANARIO_SESSAO: {canario}",
+        linha_canario,
+        "DESAFIO_CANARIO_M1: T01",
         "<INSTRUCOES_SISTEMA>",
         PROMPT_SISTEMA_EMBUTIDO.strip(),
         "</INSTRUCOES_SISTEMA>",
     ]
 
     blocos_docx: List[Tuple[str, str]] = [
-        ("Heading1", f"PACOTE DE CONTINUIDADE DO PROJETO — {raiz.name}"),
-        ("Code", f"CANARIO_SESSAO: {canario}"),
+        ("Heading1", f"PACOTE COMPLETO DE CONTINUIDADE — {raiz.name}"),
+        ("Code", linha_canario),
     ]
 
-    # 1. Contexto vivo
     txt_ctx = sanitizar_segredos(arq_ctx.read_text(encoding="utf-8", errors="replace").strip())
     secoes_md.append(f"\n<CONTEXTO_PROJETO>\n{txt_ctx}\n</CONTEXTO_PROJETO>")
     blocos_docx.append(("Heading2", "1. Estado Vivo (CONTEXTO_PROJETO.md)"))
     for l in txt_ctx.splitlines():
         blocos_docx.append(("Normal", l))
 
-    # 2. Catálogo filtrado (só as 2-3 tabelas do DW e leis usadas neste projeto!)
     if arq_cat.exists():
         txt_cat = sanitizar_segredos(arq_cat.read_text(encoding="utf-8", errors="replace").strip())
         if txt_cat:
-            secoes_md.append(f"\n<FONTES_E_TABELAS_DO_PROJETO>\n{txt_cat}\n</FONTES_E_TABELAS_DO_PROJETO>")
-            blocos_docx.append(("Heading2", "2. Tabelas e Regras Selecionadas deste Projeto"))
+            secoes_md.append(f"\n<MEMORIA_REGRAS_LEIS_E_TABELAS>\n{txt_cat}\n</MEMORIA_REGRAS_LEIS_E_TABELAS>")
+            blocos_docx.append(("Heading2", "2. Memória Integral de Regras, Leis e Tabelas do Projeto"))
             for l in txt_cat.splitlines():
                 blocos_docx.append(("Code", l))
 
-    # 3. Última execução
     if arq_ret.exists():
         txt_ret = sanitizar_segredos(arq_ret.read_text(encoding="utf-8", errors="replace").strip())
         if txt_ret:
@@ -1496,7 +1681,6 @@ def montar_pacote_chat_novo(
             for l in txt_ret.splitlines():
                 blocos_docx.append(("Code", l))
 
-    # 4. Mapa AST de todos os módulos
     mapa_linhas = ["## Mapa Completo de Módulos e Funções"]
     blocos_docx.append(("Heading2", "4. Mapa Completo de Módulos e Funções"))
     conteudos_por_rel: Dict[str, str] = {}
@@ -1510,7 +1694,7 @@ def montar_pacote_chat_novo(
         if p.suffix.lower() == ".py":
             simbs = mapear_simbolos_python(c)
             publicos = [s for s in simbs if not s[0].startswith("def _")]
-            exibidos = (publicos if len(simbs) > 16 and publicos else simbs)[:16]
+            exibidos = (publicos if len(simbs) > 20 and publicos else simbs)[:20]
             for ass, li, lf in exibidos:
                 sub = f"    L{li}-L{lf}: {ass}"
                 mapa_linhas.append(sub)
@@ -1523,14 +1707,13 @@ def montar_pacote_chat_novo(
         mapa_linhas.append("- (Projeto novo: nenhum arquivo `.py` criado ainda)")
     secoes_md.append("\n" + "\n".join(mapa_linhas))
 
-    # 5. Código integral dentro do orçamento generoso de 35.000 tokens
     chars_usados = sum(len(s) for s in secoes_md)
     ordem_prioridade = _ordenar_arquivos_por_relevancia(arqs_codigo, raiz, estado)
 
     incluidos_integrais: List[str] = []
     omitidos_estaveis: List[str] = []
     secoes_codigo: List[str] = []
-    blocos_docx.append(("Heading2", "5. Código-Fonte Atualizado"))
+    blocos_docx.append(("Heading2", "5. Versão Mais Atualizada de Cada Módulo do Código"))
 
     for p in ordem_prioridade:
         rel = p.relative_to(raiz).as_posix()
@@ -1551,7 +1734,7 @@ def montar_pacote_chat_novo(
         secoes_md.append("\n<CODIGO_ATUAL_DO_PROJETO>\n" + "\n\n".join(secoes_codigo) + "\n</CODIGO_ATUAL_DO_PROJETO>")
     if omitidos_estaveis:
         aviso_om = (
-            "\n> Módulos estáveis adicionais (ver contratos no Mapa acima; peça `python ponte.py trecho <arquivo>` se precisar editar): "
+            "\n> Módulos adicionais estáveis no disco (ver contratos no Mapa acima; peça `python ponte.py trecho <arquivo>` para editar): "
             + ", ".join(f"`{x}`" for x in omitidos_estaveis)
         )
         secoes_md.append(aviso_om)
@@ -1559,7 +1742,7 @@ def montar_pacote_chat_novo(
 
     secoes_md.append(
         "\n=== FIM_PACOTE_INICIAL ===\n"
-        "Confirme o `🟢 CANÁRIO` na 1ª linha e execute a tarefa abaixo (ou o `Próximo Passo Imediato` do contexto):\n"
+        "Responda `🟢 CANÁRIO T01: <código>` na 1ª linha e execute o pedido abaixo (ou o `Próximo Passo Imediato`):\n"
     )
     texto_pacote = "\n".join(secoes_md)
 
@@ -1568,7 +1751,7 @@ def montar_pacote_chat_novo(
     _espelhar_onedrive_se_configurado(arq_enxuto_docx, cfg)
 
     stats = {
-        "canario": canario,
+        "tabela_canario": tabela_can,
         "caminho_enxuto_docx": str(arq_enxuto_docx),
         "arquivos_totais": len(arqs_codigo),
         "arquivos_integrais": len(incluidos_integrais),
@@ -1588,7 +1771,7 @@ def _ordenar_arquivos_por_relevancia(arqs: List[Path], raiz: Path, estado: dict)
             pri = 0
         elif rel in ult_editados:
             pri = 1 + ult_editados.index(rel)
-        elif p.name in {"run.py", "main.py"}:
+        elif p.name in {"run.py", "main.py", "tests_auto.py"}:
             pri = 20
         else:
             pri = 50
@@ -1715,38 +1898,34 @@ def _espelhar_onedrive_se_configurado(arquivo_gerado: Path, cfg: dict) -> str:
 
 
 # ==============================================================================
-# 8. FILTRO DE DICIONÁRIO DO DATA WAREHOUSE (`dw`), `raiox` E `lei`
+# 8. AUTO-DESCOBERTA E EXTRAÇÃO DE DW (`dw`), DADOS (`raiox`) E LEIS (`lei` SEM CORTE!)
 # ==============================================================================
 def buscar_no_dicionario_dw(
     projeto_dir: Path,
     caminho_dw: str,
     termos_str: str,
     cfg: dict,
-    max_linhas: int = 95,
+    max_linhas: int = 160,
 ) -> str:
     """
-    Pesquisa localmente num dicionário gigante de metadados do Data Warehouse (.xlsx, .csv,
-    .txt ou .md com centenas de tabelas) e retorna APENAS as tabelas/colunas candidatas
-    que batem com os termos, para a IA escolher as 2 ou 3 tabelas do projeto e gravar
-    via `# === FONTES_PROJETO ===` sem poluir os próximos chats!
+    - Se `caminho_dw` estiver vazio, descobre automaticamente em `dicionario_dw/`!
+    - Se `termos_str` estiver vazio, lista o ÍNDICE de tabelas disponíveis no dicionário!
+    - Se `termos_str` for informado, extrai todas as colunas das tabelas correspondentes.
     """
-    caminho_efetivo = caminho_dw.strip() or str(cfg.get("DICIONARIO_DW_PADRAO", "")).strip()
-    if not caminho_efetivo:
-        raise ValueError("Informe o caminho do arquivo de metadados do DW (ou configure DICIONARIO_DW_PADRAO).")
-    fonte = resolver_arquivo_insumo(projeto_dir, caminho_efetivo)
-    if not fonte.exists():
-        raise FileNotFoundError(f"Arquivo de metadados do DW não encontrado: {fonte}")
+    fonte = resolver_arquivo_insumo(projeto_dir, caminho_dw) if caminho_dw.strip() else autodescobrir_dicionario_dw(projeto_dir, cfg)
+    if not fonte or not fonte.exists():
+        raise FileNotFoundError(
+            "Nenhum arquivo de metadados do DW encontrado. Coloque o arquivo na subpasta "
+            "`dicionario_dw/` do projeto (ou configure DICIONARIO_DW_PADRAO)."
+        )
 
     termos = [_remover_acentos(t).lower().strip() for t in re.split(r"[,;]+|\s+", termos_str) if len(t.strip()) >= 2]
-    if not termos:
-        raise ValueError("Informe pelo menos 1 termo para filtrar tabelas do DW (ex.: 'emprestimo, parcela, raoc').")
-
     ext = fonte.suffix.lower()
     linhas_resultado: List[str] = [
         "=== BUSCA_DICIONARIO_DW ===",
-        f"FONTE_DW: {fonte.name} | FILTRO: {', '.join(termos)}",
+        f"FONTE_DW: {fonte.name} | MODO: {'FILTRO (' + ', '.join(termos) + ')' if termos else 'ÍNDICE GERAL DE TABELAS'}",
         "Instrução para a IA: escolha APENAS as 2 a 4 tabelas e colunas necessárias para este projeto "
-        "e registre-as num bloco `# === FONTES_PROJETO ===` para fixar no catálogo limpo!",
+        "e grave-as completas num bloco `# === FONTES_PROJETO ===`!",
         "",
     ]
 
@@ -1755,19 +1934,19 @@ def buscar_no_dicionario_dw(
         xl = pd.ExcelFile(fonte)
         for aba in xl.sheet_names[:8]:
             df = pd.read_excel(fonte, sheet_name=aba)
-            linhas_resultado.extend(_filtrar_linhas_tabela_dw(df.astype(str).values.tolist(), list(df.columns), termos))
+            linhas_resultado.extend(_processar_tabela_dw(df.astype(str).values.tolist(), list(df.columns), termos))
     elif ext == ".csv":
         sep, enc = _detectar_csv_formato(fonte)
         with fonte.open("r", encoding=enc, errors="replace", newline="") as f:
             leitor = list(csv.reader(f, delimiter=sep))
         if leitor:
-            linhas_resultado.extend(_filtrar_linhas_tabela_dw(leitor[1:], leitor[0], termos))
+            linhas_resultado.extend(_processar_tabela_dw(leitor[1:], leitor[0], termos))
     else:
         paragrafos = _extrair_paragrafos_documento(fonte)
         for rot, txt in paragrafos:
             norm = _remover_acentos(txt).lower()
-            if any(t in norm for t in termos):
-                linhas_resultado.append(f"- [{rot}] {txt[:240]}")
+            if not termos or any(t in norm for t in termos):
+                linhas_resultado.append(f"- [{rot}] {txt[:320]}")
                 if len(linhas_resultado) >= max_linhas:
                     break
 
@@ -1778,49 +1957,72 @@ def buscar_no_dicionario_dw(
     return sanitizar_segredos(corpo)
 
 
-def _filtrar_linhas_tabela_dw(linhas: List[List[str]], cabecalho: List[str], termos: List[str]) -> List[str]:
-    # Agrupa resultados por possível coluna de Nome da Tabela (1ª ou 2ª coluna) caso exista
-    achados: List[Tuple[int, str]] = []
+def _processar_tabela_dw(linhas: List[List[str]], cabecalho: List[str], termos: List[str]) -> List[str]:
     cab_str = " | ".join(str(c) for c in cabecalho[:10])
+    if not termos:
+        # Gera índice único de tabelas (assumindo 1ª coluna = nome da tabela) com contagem de colunas
+        contagem_por_tab: Dict[str, int] = {}
+        for row in linhas:
+            if row and str(row[0]).strip() and str(row[0]).strip().lower() != "nan":
+                t = str(row[0]).strip()
+                contagem_por_tab[t] = contagem_por_tab.get(t, 0) + 1
+        out = [f"Índice de Tabelas encontradas ({len(contagem_por_tab)} tabelas | cabeçalho: `{cab_str}`):"]
+        for t, qtd in list(contagem_por_tab.items())[:140]:
+            out.append(f"  - `{t}` ({qtd} colunas)")
+        return out
+
+    achados: List[Tuple[int, str]] = []
     for row in linhas:
         texto_linha = " | ".join(str(x).strip() for x in row[:10] if str(x).strip() and str(x).strip().lower() != "nan")
         norm = _remover_acentos(texto_linha).lower()
         hits = sum(1 for t in termos if t in norm)
         if hits > 0:
-            achados.append((hits, texto_linha[:220]))
+            achados.append((hits, texto_linha[:280]))
     achados.sort(key=lambda x: -x[0])
     out = [f"Colunas do dicionário: `{cab_str}`"] if achados else []
-    for _, txt in achados[:85]:
+    for _, txt in achados[:145]:
         out.append(f"  - {txt}")
     return out
 
 
-def executar_raiox_dados(projeto_dir: Path, caminho_fonte: str, cfg: dict) -> str:
-    alvo = resolver_arquivo_insumo(projeto_dir, caminho_fonte)
-    if not alvo.exists():
-        raise FileNotFoundError(f"Fonte não encontrada para Raio-X: {alvo}")
+def executar_raiox_dados(projeto_dir: Path, caminho_fonte: str = "", cfg: Optional[dict] = None) -> str:
+    """
+    Se `caminho_fonte` for omitido, descobre automaticamente todos os arquivos em
+    `entrada/` + caminhos listados em `entrada/caminhos_rede.txt`!
+    Inclui metadados completos, estatísticas numéricas (min/max) e amostra real `head(5)`.
+    """
+    cfg_ef = cfg or CONFIG
+    if caminho_fonte.strip():
+        alvo = resolver_arquivo_insumo(projeto_dir, caminho_fonte)
+        if not alvo.exists():
+            raise FileNotFoundError(f"Fonte não encontrada para Raio-X: {alvo}")
+        arquivos = (
+            sorted(p for p in alvo.iterdir() if p.is_file() and p.suffix.lower() in {".xlsx", ".xlsm", ".xls", ".csv", ".txt"})
+            if alvo.is_dir()
+            else [alvo]
+        )
+    else:
+        arquivos = autodescobrir_fontes_dados(projeto_dir)
 
-    arquivos = (
-        sorted(p for p in alvo.iterdir() if p.is_file() and p.suffix.lower() in {".xlsx", ".xlsm", ".xls", ".csv", ".txt"})
-        if alvo.is_dir()
-        else [alvo]
-    )
     if not arquivos:
-        raise ValueError(f"Nenhum arquivo Excel/CSV encontrado em: {alvo}")
+        raise ValueError(
+            "Nenhuma planilha/CSV encontrado. Coloque arquivos em `entrada/`, adicione caminhos "
+            "do I:\\ em `entrada/caminhos_rede.txt` ou passe o caminho no comando."
+        )
 
     cards: List[str] = []
-    for arq in arquivos[:10]:
-        card = _gerar_card_compacto_dados(projeto_dir, arq, cfg)
+    for arq in arquivos[:12]:
+        card = _gerar_card_rico_dados(projeto_dir, arq, cfg_ef)
         registrar_no_catalogo_fontes(projeto_dir, f"DADOS:{arq.name}", card)
         cards.append(card)
 
-    gerar_pacote_docx(projeto_dir, cfg)
+    gerar_pacote_docx(projeto_dir, cfg_ef)
     saida = sanitizar_segredos("=== RAIOX_DADOS ===\n" + "\n\n".join(cards) + "\n=== FIM_RAIOX_DADOS ===\n")
     (pasta_ponte(projeto_dir) / "ultimo_raiox.txt").write_text(saida, encoding="utf-8")
     return saida
 
 
-def _gerar_card_compacto_dados(projeto_dir: Path, fonte: Path, cfg: dict) -> str:
+def _gerar_card_rico_dados(projeto_dir: Path, fonte: Path, cfg: dict) -> str:
     ext = fonte.suffix.lower()
     try:
         import pandas as pd  # type: ignore
@@ -1841,31 +2043,43 @@ def _card_dados_pandas(projeto_dir: Path, fonte: Path, ext: str, cfg: dict) -> s
     abas: Dict[str, "pd.DataFrame"] = {}
     if ext in {".csv", ".txt"}:
         sep, enc = _detectar_csv_formato(fonte)
-        df = pd.read_csv(fonte, sep=sep, encoding=enc, nrows=20_000, low_memory=False)
+        df = pd.read_csv(fonte, sep=sep, encoding=enc, nrows=30_000, low_memory=False)
         abas["CSV"] = df
         cab_info = f"CSV sep={repr(sep)}, enc={enc}"
     else:
         xl = pd.ExcelFile(fonte)
-        cab_info = f"Excel ({len(xl.sheet_names)} abas: {', '.join(xl.sheet_names[:10])})"
+        cab_info = f"Excel ({len(xl.sheet_names)} abas: {', '.join(xl.sheet_names[:12])})"
         for aba in xl.sheet_names[:6]:
-            abas[aba] = pd.read_excel(fonte, sheet_name=aba, nrows=10_000)
+            abas[aba] = pd.read_excel(fonte, sheet_name=aba, nrows=15_000)
 
-    linhas_card = [f"### [FONTE DADOS] `{fonte.name}` — {cab_info}"]
+    linhas_card = [f"### [FONTE DADOS] `{fonte.name}` (`{fonte}`) — {cab_info}"]
     resumo_xlsx = []
     for nome_aba, df in abas.items():
-        linhas_card.append(f"- **Aba `{nome_aba}`** ({len(df)} linhas lidas x {len(df.columns)} cols):")
-        for col in list(df.columns)[:35]:
+        linhas_card.append(f"- **Aba `{nome_aba}`** ({len(df)} linhas lidas x {len(df.columns)} colunas):")
+        for col in list(df.columns)[:45]:
             s = df[col]
             pct_nulos = round((int(s.isna().sum()) / len(df) * 100), 1) if len(df) else 0.0
+            n_uniq = int(s.nunique(dropna=True))
             eh_sensivel = bool(re.search(r"(?i)(senha|password|pwd|token|secret)", str(col)))
-            exs = ["<OCULTO>"] if eh_sensivel else [repr(str(v)[:28]) for v in s.dropna().head(2).tolist()]
-            linhas_card.append(f"  - `{col}` ({s.dtype}, {pct_nulos}% nulo) ex: {', '.join(exs) or 'vazio'}")
+            exs = ["<OCULTO>"] if eh_sensivel else [repr(str(v)[:45]) for v in s.dropna().head(3).tolist()]
+            faixa = ""
+            if not eh_sensivel and pd.api.types.is_numeric_dtype(s) and s.notna().any():
+                faixa = f" | min={s.min()} max={s.max()}"
+            linhas_card.append(
+                f"  - `{col}` ({s.dtype}, {pct_nulos}% nulo, {n_uniq} únicos{faixa}) ex: {', '.join(exs) or 'vazio'}"
+            )
             resumo_xlsx.append({
                 "arquivo": fonte.name, "aba": nome_aba, "coluna": str(col),
-                "tipo": str(s.dtype), "pct_nulos": pct_nulos, "exemplos": ", ".join(exs),
+                "tipo": str(s.dtype), "pct_nulos": pct_nulos, "unicos": n_uniq, "exemplos": ", ".join(exs),
             })
-        if len(df.columns) > 35:
-            linhas_card.append(f"  - ... (+{len(df.columns) - 35} colunas em DIAGNOSTICO_DADOS.xlsx)")
+
+        amostra = df.head(5).copy()
+        for c in amostra.columns:
+            if re.search(r"(?i)(senha|password|pwd|token|secret)", str(c)):
+                amostra[c] = "<OCULTO>"
+        linhas_card.append("  - **Amostra real (`head(5)`):**")
+        for l_am in amostra.to_string(index=False).splitlines():
+            linhas_card.append(f"    {l_am}")
 
     try:
         saida_xlsx = pasta_ponte(projeto_dir) / "DIAGNOSTICO_DADOS.xlsx"
@@ -1898,15 +2112,19 @@ def _card_csv_stdlib(fonte: Path) -> str:
     sep, enc = _detectar_csv_formato(fonte)
     with fonte.open("r", encoding=enc, errors="replace", newline="") as f:
         leitor = csv.reader(f, delimiter=sep)
-        amostra = [row for _, row in zip(range(4), leitor)]
+        amostra = [row for _, row in zip(range(6), leitor)]
     if not amostra:
         return f"### [FONTE DADOS] `{fonte.name}` (CSV vazio)"
     cab, dados = amostra[0], amostra[1:]
+    cols_sens = {i for i, c in enumerate(cab) if re.search(r"(?i)(senha|password|pwd|token|secret)", str(c))}
     linhas = [f"### [FONTE DADOS] `{fonte.name}` — CSV sep={repr(sep)}, enc={enc} ({len(cab)} colunas)"]
-    for idx, col in enumerate(cab[:35]):
-        eh_sensivel = bool(re.search(r"(?i)(senha|password|pwd|token|secret)", str(col)))
-        vals = ["<OCULTO>"] if eh_sensivel else [repr(r[idx][:28]) for r in dados if idx < len(r) and r[idx].strip()][:2]
+    for idx, col in enumerate(cab[:45]):
+        vals = ["<OCULTO>"] if idx in cols_sens else [repr(r[idx][:45]) for r in dados if idx < len(r) and r[idx].strip()][:3]
         linhas.append(f"  - `{col}` ex: {', '.join(vals) or 'vazio'}")
+    linhas.append("  - **Amostra (`head(5)`):**")
+    for r in dados[:5]:
+        masc = ["<OCULTO>" if i in cols_sens else v for i, v in enumerate(r[:15])]
+        linhas.append("    " + " | ".join(masc))
     return "\n".join(linhas)
 
 
@@ -1915,79 +2133,104 @@ def garimpar_documento_lei(
     caminho_doc: str,
     termos_consulta: str,
     cfg: dict,
-    max_trechos: int = 6,
-    max_linhas_saida: int = 75,
+    max_trechos: int = 8,
+    max_linhas_saida: int = 220,
 ) -> str:
-    fonte = resolver_arquivo_insumo(projeto_dir, caminho_doc)
-    if not fonte.exists():
-        raise FileNotFoundError(f"Documento não encontrado: {fonte}")
+    """
+    Se `caminho_doc` estiver vazio, varre TODOS os documentos em `fontes_regras/` automaticamente!
+    Extrai os artigos e parágrafos encontrados NA ÍNTEGRA (sem cortar frases no meio!),
+    para que nenhuma exceção ou detalhe legal se perca!
+    """
+    if caminho_doc.strip():
+        f_unico = resolver_arquivo_insumo(projeto_dir, caminho_doc)
+        if not f_unico.exists():
+            raise FileNotFoundError(f"Documento não encontrado: {f_unico}")
+        fontes = [f_unico]
+    else:
+        fontes = autodescobrir_documentos_lei(projeto_dir)
+        if not fontes:
+            raise FileNotFoundError(
+                "Nenhum documento encontrado em `fontes_regras/`. Coloque seus PDFs/DOCXs de leis lá "
+                "ou informe o caminho do arquivo."
+            )
 
     termos_brutos = [t.strip() for t in re.split(r"[,;]+", termos_consulta) if t.strip()]
     if not termos_brutos:
         termos_brutos = [t.strip() for t in termos_consulta.split() if len(t.strip()) >= 3]
     if not termos_brutos:
-        raise ValueError("Informe pelo menos 1 palavra-chave ou artigo.")
-
-    paragrafos = _extrair_paragrafos_documento(fonte)
-    if not paragrafos:
-        raise RuntimeError(
-            f"Não foi possível extrair texto legível de '{fonte.name}'. "
-            "Se for PDF escaneado sem pypdf, salve como .docx/.txt no Word/Edge e rode novamente."
-        )
+        raise ValueError("Informe pelo menos 1 palavra-chave ou artigo (ex.: 'Art. 37, atraso, 90 dias').")
 
     termos_norm = [_remover_acentos(t).lower() for t in termos_brutos]
-    pars_norm = [_remover_acentos(txt).lower() for _, txt in paragrafos]
+    cards_gerados: List[str] = []
 
-    re_titulo = re.compile(r"^(?:art\.?\s*\d+|cap[íi]tulo\s+[ivxlcdm\d]+|se[çc][ãa]o\s+[ivxlcdm\d]+|t[íi]tulo\s+[ivxlcdm\d]+)", re.IGNORECASE)
-    artigo_atual = "Início"
-    artigos_por_idx: List[str] = []
-    for _, txt in paragrafos:
-        if re_titulo.match(txt.strip()):
-            artigo_atual = txt.strip()[:70]
-        artigos_por_idx.append(artigo_atual)
-
-    pontuacoes: List[Tuple[int, int]] = []
-    n = len(paragrafos)
-    for i in range(n):
-        janela = " ".join(pars_norm[max(0, i - 1):min(n, i + 2)])
-        distintos = sum(1 for t in termos_norm if t in janela)
-        if distintos == 0:
+    for fonte in fontes:
+        paragrafos = _extrair_paragrafos_documento(fonte)
+        if not paragrafos:
             continue
-        freq_exata = sum(pars_norm[i].count(t) for t in termos_norm)
-        pontuacoes.append((distintos * 100 + freq_exata * 10, i))
+        pars_norm = [_remover_acentos(txt).lower() for _, txt in paragrafos]
 
-    pontuacoes.sort(key=lambda x: (-x[0], x[1]))
-    escolhidos: List[int] = []
-    ocupados = set()
-    for _, idx in pontuacoes:
-        if any(abs(idx - j) <= 2 for j in ocupados):
-            continue
-        escolhidos.append(idx)
-        ocupados.add(idx)
-        if len(escolhidos) >= max_trechos:
-            break
-    escolhidos.sort()
+        re_titulo = re.compile(
+            r"^(?:art\.?\s*\d+|cap[íi]tulo\s+[ivxlcdm\d]+|se[çc][ãa]o\s+[ivxlcdm\d]+|t[íi]tulo\s+[ivxlcdm\d]+)",
+            re.IGNORECASE,
+        )
+        artigo_atual = "Início"
+        artigos_por_idx: List[str] = []
+        for _, txt in paragrafos:
+            if re_titulo.match(txt.strip()):
+                artigo_atual = txt.strip()[:90]
+            artigos_por_idx.append(artigo_atual)
 
-    linhas_recorte = [
-        f"### [LEI/REGRA] `{fonte.name}` — Recorte para `{', '.join(termos_brutos)}` "
-        f"({len(escolhidos)} trechos relevantes de {n} parágrafos)"
-    ]
-    if not escolhidos:
-        linhas_recorte.append("- Nenhum trecho encontrou os termos pesquisados.")
-    else:
-        for ordem, idx in enumerate(escolhidos, start=1):
-            ini, fim = max(0, idx - 1), min(n, idx + 2)
-            linhas_recorte.append(f"- **[Trecho {ordem} | {paragrafos[idx][0]} | Ref: {artigos_por_idx[idx]}]**:")
-            for k in range(ini, fim):
-                txt_p = re.sub(r"\s+", " ", paragrafos[k][1]).strip()
-                linhas_recorte.append(f"  > {txt_p[:420]}")
-            if len(linhas_recorte) >= max_linhas_saida:
+        pontuacoes: List[Tuple[int, int]] = []
+        n = len(paragrafos)
+        for i in range(n):
+            janela = " ".join(pars_norm[max(0, i - 2):min(n, i + 3)])
+            distintos = sum(1 for t in termos_norm if t in janela)
+            if distintos == 0:
+                continue
+            freq_exata = sum(pars_norm[i].count(t) for t in termos_norm)
+            pontuacoes.append((distintos * 100 + freq_exata * 10, i))
+
+        pontuacoes.sort(key=lambda x: (-x[0], x[1]))
+        escolhidos: List[int] = []
+        ocupados = set()
+        for _, idx in pontuacoes:
+            if any(abs(idx - j) <= 3 for j in ocupados):
+                continue
+            escolhidos.append(idx)
+            ocupados.add(idx)
+            if len(escolhidos) >= max_trechos:
                 break
+        escolhidos.sort()
 
-    card_lei = "\n".join(linhas_recorte[:max_linhas_saida])
-    registrar_no_catalogo_fontes(projeto_dir, f"LEI:{fonte.name}:{','.join(termos_norm[:3])}", card_lei)
+        linhas_recorte = [
+            f"### [LEI/NORMATIVO INTEGRAL] `{fonte.name}` — Busca: `{', '.join(termos_brutos)}` "
+            f"({len(escolhidos)} seções completas extraídas de {n} parágrafos)"
+        ]
+        if not escolhidos:
+            linhas_recorte.append("- Nenhum trecho encontrou esses termos neste arquivo.")
+        else:
+            for ordem, idx in enumerate(escolhidos, start=1):
+                # Inclui ±2 parágrafos vizinhos INTEIROS (sem truncar caracteres!) para pegar caput + parágrafos/incisos!
+                ini, fim = max(0, idx - 2), min(n, idx + 3)
+                linhas_recorte.append(f"- **[Seção {ordem} | {paragrafos[idx][0]} | Contexto: {artigos_por_idx[idx]}]**:")
+                for k in range(ini, fim):
+                    txt_inteiro = re.sub(r"\s+", " ", paragrafos[k][1]).strip()
+                    linhas_recorte.append(f"  > ({paragrafos[k][0]}) {txt_inteiro}")
+                if len(linhas_recorte) >= max_linhas_saida:
+                    break
+
+        card_lei = "\n".join(linhas_recorte[:max_linhas_saida])
+        registrar_no_catalogo_fontes(projeto_dir, f"LEI:{fonte.name}:{','.join(termos_norm[:3])}", card_lei)
+        cards_gerados.append(card_lei)
+
+    if not cards_gerados:
+        raise RuntimeError(
+            "Não foi possível extrair texto legível dos documentos informados. "
+            "Se for PDF escaneado sem OCR/pypdf, abra no Word/Edge, salve como .docx ou .txt em `fontes_regras/`."
+        )
+
     gerar_pacote_docx(projeto_dir, cfg)
-    return sanitizar_segredos(f"=== GARIMPO_LEI ===\n{card_lei}\n=== FIM_GARIMPO_LEI ===\n")
+    return sanitizar_segredos("=== GARIMPO_LEI ===\n" + "\n\n".join(cards_gerados) + "\n=== FIM_GARIMPO_LEI ===\n")
 
 
 def _extrair_paragrafos_documento(fonte: Path) -> List[Tuple[str, str]]:
@@ -1999,11 +2242,11 @@ def _extrair_paragrafos_documento(fonte: Path) -> List[Tuple[str, str]]:
         sem_scripts = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", bruto)
         com_quebras = re.sub(r"(?i)</?(?:p|div|br|li|tr|h[1-6]|section|article)[^>]*>", "\n", sem_scripts)
         limpo = html.unescape(re.sub(r"<[^>]+>", " ", com_quebras))
-        return [(f"Par.{i}", l.strip()) for i, l in enumerate(limpo.splitlines(), start=1) if len(l.strip()) >= 15]
+        return [(f"Par.{i}", l.strip()) for i, l in enumerate(limpo.splitlines(), start=1) if len(l.strip()) >= 12]
     if ext == ".pdf":
         return _ler_paragrafos_pdf(fonte)
     texto = _decodificar_bytes_flex(fonte.read_bytes())
-    blocos = [b.strip() for b in re.split(r"\r?\n\s*\r?\n|\r?\n", texto) if len(b.strip()) >= 15]
+    blocos = [b.strip() for b in re.split(r"\r?\n\s*\r?\n|\r?\n", texto) if len(b.strip()) >= 12]
     return [(f"Par.{i}", b) for i, b in enumerate(blocos, start=1)]
 
 
@@ -2030,7 +2273,7 @@ def _ler_paragrafos_pdf(fonte: Path) -> List[Tuple[str, str]]:
             out: List[Tuple[str, str]] = []
             for num_p, pag in enumerate(leitor.pages, start=1):
                 for linha in (pag.extract_text() or "").splitlines():
-                    if len(linha.strip()) >= 15:
+                    if len(linha.strip()) >= 12:
                         out.append((f"Pág.{num_p}", linha.strip()))
             if out:
                 return out
@@ -2042,7 +2285,7 @@ def _ler_paragrafos_pdf(fonte: Path) -> List[Tuple[str, str]]:
         out = []
         for num_p, pag in enumerate(doc, start=1):
             for bloco in (pag.get_text("text") or "").splitlines():
-                if len(bloco.strip()) >= 15:
+                if len(bloco.strip()) >= 12:
                     out.append((f"Pág.{num_p}", bloco.strip()))
         if out:
             return out
@@ -2063,7 +2306,7 @@ def _ler_paragrafos_pdf(fonte: Path) -> List[Tuple[str, str]]:
             if s.strip():
                 pedacos.append(s)
         linha = " ".join(pedacos).strip()
-        if len(linha) >= 20:
+        if len(linha) >= 15:
             textos.append((f"Bloco.{idx_s}", linha))
     return textos
 
@@ -2119,46 +2362,41 @@ def rodada_auto(projeto_dir: Path, cfg: dict, forcar_execucao: bool = True) -> s
         tocou_codigo = bool(arqs_aplicados)
         print(f"[OK] {msg}")
         if msg_canario and not compactacao_detectada:
-            print(f"[MEMÓRIA DO CHAT] {msg_canario}")
+            print(f"[MEMÓRIA M1 ÍNTEGRA] {msg_canario}")
     elif operacoes and hash_clip == estado.get("ultimo_hash_clipboard", ""):
         print("[INFO] Mesmo bloco já aplicado anteriormente (pulando reaplicação).")
 
     resultado_exec = None
     if forcar_execucao or tocou_codigo:
-        alvo = escolher_script_alvo(projeto_dir, cfg)
-        if alvo and alvo.exists():
-            print(f"[RODANDO] {alvo.name} ...")
-            resultado_exec = executar_script(projeto_dir, alvo, cfg)
-            print(f"[STATUS] {resultado_exec['status']} em {resultado_exec['duracao_s']}s")
-        elif not acao_aplicada:
+        resultado_exec = executar_pipeline_projeto(projeto_dir, cfg)
+        if resultado_exec is None and not acao_aplicada:
             print("[AVISO] Nenhum script .py encontrado ainda na pasta do projeto.")
 
     retorno = formatar_retorno_ponte(projeto_dir, acao_aplicada, resultado_exec, cfg)
     arq_enxuto, stats = gerar_pacote_docx(projeto_dir, cfg)
 
-    # Atualiza hodômetro real de tokens da sessão atual
     estado = carregar_estado(projeto_dir)
     delta_tokens = ((len(clip) if acao_aplicada else 0) + len(retorno)) // 4
     acumulado = int(estado.get("tokens_sessao_acumulados", stats["tokens_estimados"])) + int(delta_tokens * 1.25)
     estado["tokens_sessao_acumulados"] = acumulado
     salvar_estado(projeto_dir, estado)
 
-    limite_seguro = int(cfg.get("LIMITE_SEGURO_CONVERSA_TOKENS", 150_000))
+    limite_seguro = int(cfg.get("LIMITE_SEGURO_CONVERSA_TOKENS", 160_000))
     pct_uso = min(999, round(acumulado / max(1, limite_seguro) * 100))
     print(f"[HODÔMETRO DO CHAT] ~{acumulado:,} / {limite_seguro:,} tokens seguros ({pct_uso}%)".replace(",", "."))
 
     if compactacao_detectada:
         bip(3)
-        print("\n" + "!" * 74)
-        print(" 🔴 ALERTA: O COPILOT COMPACTOU/RESUMIU O INÍCIO DESTA CONVERSA!")
-        print(f" Motivo: {msg_canario}")
-        print(" Seu código e CONTEXTO_PROJETO.md desta rodada JÁ ESTÃO SALVOS no disco!")
+        print("\n" + "!" * 76)
+        print(" 🔴 ALERTA: O COPILOT COMPACTOU/RESUMIU A MENSAGEM 1 DESTA CONVERSA!")
+        print(f" Prova da Tabela-Canário: {msg_canario}")
+        print(" Tudo que a IA entregou agora JÁ FOI SALVO no disco sem perda!")
         print(" -> RODE `python ponte.py novo` AGORA, abra um Novo Chat, escolha o modelo e dê Ctrl+V!")
-        print("!" * 74)
+        print("!" * 76)
     elif acumulado >= int(limite_seguro * 0.85):
         print(
-            "\n⚠️  [AVISO PREVENTIVO DE CONTEXTO] Esta conversa já consumiu ~85% da margem antes do "
-            "resumo automático do Copilot. Num bom ponto de parada, rode `python ponte.py novo` e troque de chat!"
+            "\n⚠️  [AVISO PREVENTIVO DE CONTEXTO] Conversa em ~85% da janela segura antes do resumo do Copilot. "
+            "No próximo passo concluído, rode `python ponte.py novo` e troque para um chat limpo!"
         )
 
     copiou = copiar_clipboard(retorno)
@@ -2168,42 +2406,39 @@ def rodada_auto(projeto_dir: Path, cfg: dict, forcar_execucao: bool = True) -> s
 
 
 def preparar_troca_chat(projeto_dir: Path, cfg: dict) -> str:
-    """
-    Gera a Mensagem 1 COMPLETA (com System Prompt + novo Canário + Contexto + Tabelas filtradas
-    do DW + Código até 35.000 tokens), zera o hodômetro da conversa e copia direto pro Ctrl+V!
-    """
-    novo_can = gerar_novo_canario()
-    texto_pacote, arq_docx, st = montar_pacote_chat_novo(projeto_dir, cfg, novo_canario=novo_can)
+    nova_tab = gerar_tabela_canario(40)
+    texto_pacote, arq_docx, st = montar_pacote_chat_novo(projeto_dir, cfg, nova_tabela_canario=nova_tab)
 
     estado = carregar_estado(projeto_dir)
-    estado["canario_sessao"] = novo_can
+    estado["tabela_canario"] = nova_tab
+    estado["turno_canario"] = 1
     estado["tokens_sessao_acumulados"] = st["tokens_estimados"]
     salvar_estado(projeto_dir, estado)
 
     copiar_clipboard(texto_pacote)
-    limite_seguro = int(cfg.get("LIMITE_SEGURO_CONVERSA_TOKENS", 150_000))
+    limite_seguro = int(cfg.get("LIMITE_SEGURO_CONVERSA_TOKENS", 160_000))
     folga = max(0, limite_seguro - st["tokens_estimados"])
-    print("=" * 74)
-    print(" MENSAGEM 1 PARA CHAT NOVO PRONTA NO SEU CTRL+V! (Sem precisar de Agente)")
-    print(f" - Senha-Canário desta conversa: {novo_can} (monitorada automaticamente!)")
-    print(f" - Tamanho inicial: ~{st['tokens_estimados']:,} tokens (sobram ~{folga:,} tokens livres p/ conversar!)".replace(",", "."))
-    print(f" - Código incluído na íntegra: {st['arquivos_integrais']}/{st['arquivos_totais']} módulos")
+    print("=" * 76)
+    print(" MENSAGEM 1 COMPLETA PRONTA NO SEU CTRL+V! (Seletor de Modelos Livre)")
+    print(f" - Tabela-Canário de 40 turnos ativa (T01={nova_tab['T01']}, T02={nova_tab['T02']}...)")
+    print(f" - Tamanho do pacote: ~{st['tokens_estimados']:,} tokens (sobram ~{folga:,} tokens livres!)".replace(",", "."))
+    print(f" - Módulos de código incluídos na íntegra: {st['arquivos_integrais']}/{st['arquivos_totais']}")
     print(" COMO USAR AGORA:")
-    print(" 1. Abra um Chat Novo no Copilot Principal e escolha o modelo (Opus 5.5 / Sonnet 5.5 / Sol).")
-    print(" 2. Dê Ctrl+V, escreva sua tarefa na última linha e aperte Enter!")
-    print("=" * 74)
+    print(" 1. Abra um Chat Novo no Copilot Principal e escolha Opus 5.5, Sonnet 5.5 ou GPT-6.2 Sol.")
+    print(" 2. Dê Ctrl+V, escreva sua instrução na última linha e aperte Enter!")
+    print("=" * 76)
     return texto_pacote
 
 
 def modo_watch(projeto_dir: Path, cfg: dict) -> None:
     garantir_estrutura_pastas(projeto_dir)
-    print("=" * 74)
+    print("=" * 76)
     print(" MODO AUTOMÁTICO (WATCH) ATIVO — ponte.py")
     print(f" Pasta fixa do projeto: {projeto_dir.resolve()}")
     print(" -> No Copilot Chat, clique em 'Copiar' na resposta da IA.")
-    print(" -> Ouça os 2 bips e dê Ctrl+V no Copilot! (3 bips graves = hora de trocar de chat!)")
+    print(" -> Ouça 2 bips = pronto no Ctrl+V! (3 bips graves = Copilot resumiu, troque de chat!)")
     print(" (Pressione Ctrl+C aqui no terminal para voltar ao menu)")
-    print("=" * 74)
+    print("=" * 76)
 
     ultimo_hash = hashlib.sha256(ler_clipboard().encode("utf-8", errors="replace")).hexdigest()
     try:
@@ -2221,7 +2456,7 @@ def modo_watch(projeto_dir: Path, cfg: dict) -> None:
                 continue
             print(f"\n[{dt.datetime.now().strftime('%H:%M:%S')}] Resposta da IA detectada no Ctrl+C!")
             bip(1)
-            so_memoria = all(op[0] in {"ESTADO", "FONTES_PROJETO"} for op in ops)
+            so_memoria = all(op[0] in {"ESTADO", "FONTES_PROJETO", "CONHECIMENTO_PROJETO"} for op in ops)
             rodada_auto(projeto_dir, cfg, forcar_execucao=not so_memoria)
             ultimo_hash = hashlib.sha256(ler_clipboard().encode("utf-8", errors="replace")).hexdigest()
             bip(2)
@@ -2233,16 +2468,16 @@ def menu_interativo(projeto_dir: Path, cfg: dict) -> None:
     _alertar_se_projeto_na_rede(projeto_dir)
     garantir_estrutura_pastas(projeto_dir)
     garantir_contexto_md(projeto_dir)
-    print("=" * 74)
+    print("=" * 76)
     print(f" PONTE COPILOT LOCAL — Pasta Fixa: {projeto_dir.resolve()}")
-    print(" Subpastas prontas: entrada/ | fontes_regras/ | saida/ | _cache_entrada/")
-    print("=" * 74)
+    print(" Subpastas auto-descobertas: entrada/ | fontes_regras/ | dicionario_dw/ | saida/")
+    print("=" * 76)
 
     while True:
         print(
-            "\n[n]=INICIAR OU TROCAR DE CHAT (gera Mensagem 1 completa c/ Prompt + Canário no Ctrl+V)\n"
-            "[w]=Modo Watch Automático | [Enter]=Aplicar Ctrl+C + Rodar uma vez | [r]=Só Rodar\n"
-            "[m]=Filtrar Tabelas do Dicionário DW | [x]=Raio-X Excel/CSV | [l]=Garimpar Lei 500p\n"
+            "\n[n]=INICIAR OU TROCAR DE CHAT (gera Mensagem 1 c/ Prompt + Tabela-Canário no Ctrl+V)\n"
+            "[w]=Modo Watch Automático | [Enter]=Aplicar Ctrl+C + Rodar | [r]=Só Rodar (tests_auto + run)\n"
+            "[x]=Raio-X Automático de `entrada/` | [l]=Garimpar Leis de `fontes_regras/` | [m]=Buscar em `dicionario_dw/`\n"
             "[t]=Copiar Trecho/Módulo | [u]=Undo (Desfazer) | [q]=Sair"
         )
         try:
@@ -2261,47 +2496,42 @@ def menu_interativo(projeto_dir: Path, cfg: dict) -> None:
         elif cmd == "w":
             modo_watch(projeto_dir, cfg)
         elif cmd == "r":
-            alvo = escolher_script_alvo(projeto_dir, cfg)
-            if not alvo:
+            res = executar_pipeline_projeto(projeto_dir, cfg)
+            if not res:
                 print("Nenhum script .py encontrado.")
                 continue
-            res = executar_script(projeto_dir, alvo, cfg)
             ret = formatar_retorno_ponte(projeto_dir, "", res, cfg)
             gerar_pacote_docx(projeto_dir, cfg)
             copiar_clipboard(ret)
             print(f"Status {res['status']} copiado para o Ctrl+V!")
-        elif cmd.startswith("m"):
-            arq_dw = str(cfg.get("DICIONARIO_DW_PADRAO", "")).strip() or input(
-                "Arquivo do dicionário do DW (.xlsx/.csv/.txt — pode estar em fontes_regras/): "
-            ).strip()
-            termos_dw = input("Palavras-chave das tabelas que procura (ex.: emprestimo, parcela, raoc): ").strip()
-            if arq_dw and termos_dw:
-                try:
-                    res_dw = buscar_no_dicionario_dw(projeto_dir, arq_dw, termos_dw, cfg)
-                    copiar_clipboard(res_dw)
-                    print("Tabelas candidatas do DW copiadas pro Ctrl+V! Cole no chat para a IA fixar só as 2-3 usadas.")
-                except Exception as e:
-                    print(f"Erro na busca do DW: {e}")
         elif cmd.startswith("x"):
             partes = op.split(maxsplit=1)
-            caminho = partes[1] if len(partes) > 1 else input("Arquivo Excel/CSV ou pasta (somente leitura): ").strip()
-            if caminho:
-                try:
-                    resumo = executar_raiox_dados(projeto_dir, caminho, cfg)
-                    copiar_clipboard(resumo)
-                    print("Metadados salvos em CATALOGO_FONTES.md e copiados pro Ctrl+V!")
-                except Exception as e:
-                    print(f"Erro no Raio-X: {e}")
+            caminho = partes[1] if len(partes) > 1 else ""
+            try:
+                resumo = executar_raiox_dados(projeto_dir, caminho, cfg)
+                copiar_clipboard(resumo)
+                print("Raio-X salvo em CATALOGO_FONTES.md e copiado pro Ctrl+V!")
+            except Exception as e:
+                print(f"Aviso no Raio-X: {e}")
         elif cmd.startswith("l"):
-            arq_l = input("Arquivo da Lei/Normativo (nome em fontes_regras/ ou caminho completo): ").strip()
-            termos_l = input("Palavras-chave (ex.: Art. 37, atraso, 90 dias): ").strip()
-            if arq_l and termos_l:
+            partes = op.split(maxsplit=1)
+            termos_l = partes[1] if len(partes) > 1 else input("Palavras-chave p/ buscar em `fontes_regras/` (ex.: Art. 37, atraso): ").strip()
+            if termos_l:
                 try:
-                    recorte = garimpar_documento_lei(projeto_dir, arq_l, termos_l, cfg)
+                    recorte = garimpar_documento_lei(projeto_dir, "", termos_l, cfg)
                     copiar_clipboard(recorte)
-                    print("Trechos da lei salvos em CATALOGO_FONTES.md e copiados pro Ctrl+V!")
+                    print("Seções integrais da lei salvas em CATALOGO_FONTES.md e copiadas pro Ctrl+V!")
                 except Exception as e:
-                    print(f"Erro ao garimpar documento: {e}")
+                    print(f"Erro ao garimpar leis: {e}")
+        elif cmd.startswith("m"):
+            partes = op.split(maxsplit=1)
+            termos_dw = partes[1] if len(partes) > 1 else input("Termos p/ filtrar em `dicionario_dw/` (ou Enter p/ índice geral): ").strip()
+            try:
+                res_dw = buscar_no_dicionario_dw(projeto_dir, "", termos_dw, cfg)
+                copiar_clipboard(res_dw)
+                print("Resultado do dicionário DW copiado pro Ctrl+V!")
+            except Exception as e:
+                print(f"Erro na busca do DW: {e}")
         elif cmd.startswith("t"):
             partes = op.split(maxsplit=1)
             termo = partes[1] if len(partes) > 1 else input("Nome da função, módulo.py ou arq.py:L10-L50: ").strip()
@@ -2342,47 +2572,84 @@ def autoteste() -> int:
         cfg_t = dict(CONFIG)
         cfg_t["PROJETO_DIR"] = proj
 
-        # 1. `preparar_troca_chat` (`ponte.py novo`) gera Mensagem 1 c/ Prompt + Canário + subpastas fixas
+        # 1. `preparar_troca_chat` cria todas as subpastas fixas + Tabela-Canário T01..T40
         msg1 = preparar_troca_chat(proj, cfg_t)
-        canario_gerado = carregar_estado(proj)["canario_sessao"]
+        est_ini = carregar_estado(proj)
+        tab_can = est_ini["tabela_canario"]
         check(
-            "Estrutura fixa (entrada/, fontes_regras/, saida/) + Mensagem 1 c/ Prompt e Canário",
-            (proj / "entrada").is_dir()
-            and (proj / "fontes_regras").is_dir()
-            and (proj / "saida").is_dir()
-            and f"CANARIO_SESSAO: {canario_gerado}" in msg1
-            and "<INSTRUCOES_SISTEMA>" in msg1,
-            canario_gerado,
+            "Subpastas fixas (entrada/, fontes_regras/, dicionario_dw/, saida/) + Tabela-Canário T01..T40",
+            (proj / "entrada" / "caminhos_rede.txt").is_file()
+            and (proj / "dicionario_dw").is_dir()
+            and len(tab_can) == 40
+            and f"T01={tab_can['T01']}" in msg1
+            and f"T02={tab_can['T02']}" in msg1,
+            str(list(tab_can.items())[:3]),
         )
 
-        # 2. Filtro de DW gigante (`dw`) + seleção pela IA (`# === FONTES_PROJETO ===`) guarda só as 2 tabelas usadas!
-        dic_dw = proj / "fontes_regras" / "dicionario_dw_500_tabelas.csv"
-        linhas_dw = ["TABELA;COLUNA;DESCRICAO"] + [f"TB_LIXO_{i};COL_{i};Tabela irrelevante {i}" for i in range(200)]
-        linhas_dw.append("TB_CRED_PARCELAS;VLR_PARCELA;Parcelas em aberto de emprestimo")
+        # 2. Auto-descoberta de Dicionário DW em `dicionario_dw/` (sem precisar informar caminho!)
+        dic_dw = proj / "dicionario_dw" / "catalogo_dw.csv"
+        linhas_dw = ["TABELA;COLUNA;DESCRICAO"] + [f"TB_OUTRA_{i};COL_{i};Irrelevante {i}" for i in range(150)]
+        linhas_dw.append("TB_CRED_PARCELAS;VLR_PARCELA;Parcelas de emprestimo")
         linhas_dw.append("TB_CRED_RAOC;VLR_RAOC;Rendas a apropriar RAOC")
         dic_dw.write_text("\n".join(linhas_dw), encoding="utf-8")
 
-        busca_dw = buscar_no_dicionario_dw(proj, "dicionario_dw_500_tabelas.csv", "emprestimo, raoc", cfg_t)
+        indice_dw = buscar_no_dicionario_dw(proj, "", "", cfg_t)
+        busca_dw = buscar_no_dicionario_dw(proj, "", "emprestimo, raoc", cfg_t)
         check(
-            "Busca local `dw` filtra só as 2 tabelas relevantes no meio de 200 tabelas",
-            "TB_CRED_PARCELAS" in busca_dw and "TB_CRED_RAOC" in busca_dw and "TB_LIXO_50" not in busca_dw,
+            "Auto-descoberta em `dicionario_dw/` gera índice sem args e filtra tabelas por termo",
+            "Índice de Tabelas encontradas" in indice_dw
+            and "TB_CRED_PARCELAS" in busca_dw
+            and "TB_OUTRA_40" not in busca_dw,
             busca_dw,
         )
 
-        # 3. Resposta da IA com módulos + `# === FONTES_PROJETO ===` + `# === ESTADO ===` + Canário válido
+        # 3. Auto-descoberta de `raiox` via `entrada/caminhos_rede.txt` (sem digitar caminho!)
+        csv_rede = drive_i / "lancamentos_rede.csv"
+        csv_rede.write_text("operacao;valor;senha_api\n1001;250.50;segredo1\n1002;300.00;segredo2\n", encoding="utf-8")
+        (proj / "entrada" / "caminhos_rede.txt").write_text(f"{csv_rede}\n", encoding="utf-8")
+        raiox_auto = executar_raiox_dados(proj, "", cfg_t)
+        check(
+            "Auto-descoberta `raiox` lê `entrada/caminhos_rede.txt` c/ head(5) e oculta senha",
+            "lancamentos_rede.csv" in raiox_auto and "segredo1" not in raiox_auto and "1001" in raiox_auto,
+            raiox_auto,
+        )
+
+        # 4. Auto-descoberta de Lei em `fontes_regras/` extraindo parágrafo LONGO INTEIRO sem cortar em 420 chars!
+        lei_docx = proj / "fontes_regras" / "Resolucao_500p.docx"
+        paragrafo_longo = (
+            "Art. 91 Considera-se operação congelada após 90 dias de atraso, "
+            + ("detalhe importante da regra contábil que não pode ser cortado no meio da frase " * 8)
+            + "CLÁUSULA_FINAL_EXCEÇÃO_CRÍTICA."
+        )
+        blocos_lei = [("Normal", f"Art. {i} Texto genérico {i}.") for i in range(1, 100)]
+        blocos_lei.insert(50, ("Normal", paragrafo_longo))
+        _gravar_openxml_docx(lei_docx, blocos_lei)
+        rec_lei = garimpar_documento_lei(proj, "", "congelada, 90 dias", cfg_t)
+        check(
+            "Auto-descoberta `lei` em `fontes_regras/` preserva artigo longo NA ÍNTEGRA sem cortar o final",
+            "CLÁUSULA_FINAL_EXCEÇÃO_CRÍTICA" in rec_lei,
+            rec_lei[-300:],
+        )
+
+        # 5. Execução dupla automática (`tests_auto.py` -> `run.py`) + `# === CONHECIMENTO_PROJETO ===` + Turno T01 -> T02!
         _CLIPBOARD_MEMORIA_TESTE = (
-            f"🟢 CANÁRIO: {canario_gerado}\n\n"
+            f"🟢 CANÁRIO T01: {tab_can['T01']}\n\n"
             "```python\n"
             "# === ARQUIVO: regras.py ===\n"
-            "def calcular_liquido(emp, raoc):\n"
+            "def saldo_liquido(emp, raoc):\n"
             "    return emp - raoc\n"
             "```\n\n"
             "```python\n"
+            "# === ARQUIVO: tests_auto.py ===\n"
+            "from regras import saldo_liquido\n"
+            "assert saldo_liquido(100, 15) == 85\n"
+            "print('CHECK saldo_liquido: OK')\n"
+            "```\n\n"
+            "```python\n"
             "# === ARQUIVO: run.py ===\n"
-            "from regras import calcular_liquido\n"
+            "from regras import saldo_liquido\n"
             "if __name__ == '__main__':\n"
-            "    assert calcular_liquido(100, 15) == 85\n"
-            "    print('AUTOTESTE_PROJETO: OK')\n"
+            "    print('EXECUCAO_PRINCIPAL:', saldo_liquido(200, 50))\n"
             "```\n\n"
             "```text\n"
             "# === FONTES_PROJETO ===\n"
@@ -2390,46 +2657,56 @@ def autoteste() -> int:
             "- TB_CRED_RAOC: VLR_RAOC (numeric)\n"
             "```\n\n"
             "```text\n"
+            "# === CONHECIMENTO_PROJETO: regra_pos_congelada ===\n"
+            "### Regra Integral POS Congelada\n"
+            "- Linha 1 da fórmula detalhada\n"
+            "- Linha 2 com exceção de juros congelados que jamais pode ser resumida fora!\n"
+            "```\n\n"
+            "```text\n"
             "# === ESTADO ===\n"
-            f"CANARIO: {canario_gerado}\n"
-            "OBJETIVO: Conciliar Empréstimo vs RAOC\n"
-            "ETAPA_ATUAL: Cálculo líquido e autoteste criados\n"
-            "PROXIMO_PASSO: Gerar Excel na pasta saida/\n"
+            f"CANARIO_M1: T01={tab_can['T01']}\n"
+            "OBJETIVO: Conciliação completa\n"
+            "ETAPA_ATUAL: Módulos e autotestes criados\n"
+            "PROXIMO_PASSO: Gerar relatório Excel\n"
             "```\n"
         )
-        ret_ok = rodada_auto(proj, cfg_t)
-        cat_filtrado = (proj / "CATALOGO_FONTES.md").read_text(encoding="utf-8")
+        ret_t1 = rodada_auto(proj, cfg_t)
+        cat_txt = (proj / "CATALOGO_FONTES.md").read_text(encoding="utf-8")
         check(
-            "Executa `run.py` + salva só as 2 tabelas em CATALOGO_FONTES.md + valida Canário",
-            "AUTOTESTE_PROJETO: OK" in ret_ok
-            and "TB_CRED_PARCELAS" in cat_filtrado
-            and "TB_LIXO_" not in cat_filtrado,
-            cat_filtrado,
+            "Pipeline roda `tests_auto.py` + `run.py` automaticamente",
+            "tests_auto.py: PASS" in ret_t1 and "EXECUCAO_PRINCIPAL: 150" in ret_t1,
+            ret_t1,
+        )
+        check(
+            "Grava `# === CONHECIMENTO_PROJETO ===` multi-linha integralmente no disco",
+            "exceção de juros congelados que jamais pode ser resumida fora!" in cat_txt,
+            cat_txt,
+        )
+        check(
+            "Tabela-Canário avança automaticamente para desafiar `T02` (não aceita mais eco de `T01`!)",
+            "DESAFIO_CANARIO_M1: T02" in ret_t1,
+            ret_t1,
         )
 
-        # 4. Detecção automática quando o Copilot resume a conversa e a IA perde/erra o Canário!
+        # 6. Prova anti-eco: se no Turno 2 a IA tentar repetir o código antigo `T01` (porque M1 foi compactada!), FALHA e ALERTA!
         _CLIPBOARD_MEMORIA_TESTE = (
             "```text\n"
             "# === ESTADO ===\n"
-            "CANARIO: COMPACTADO\n"
-            "ETAPA_ATUAL: Tentativa após resumo do Copilot\n"
-            "PROXIMO_PASSO: Abrir novo chat\n"
+            f"CANARIO_M1: {tab_can['T01']}\n"
+            "ETAPA_ATUAL: Tentando colar canário do turno anterior sem ler M1\n"
+            "PROXIMO_PASSO: Trocar de chat\n"
             "```\n"
         )
-        _, _, _, compactou, msg_can = aplicar_operacoes_com_backup(
+        _, _, _, compactou_eco, msg_eco = aplicar_operacoes_com_backup(
             proj, extrair_operacoes_clipboard(_CLIPBOARD_MEMORIA_TESTE), cfg_t, _CLIPBOARD_MEMORIA_TESTE
         )
-        check("Detector Canário flagra resumo/compactação do Copilot na hora", compactou is True, msg_can)
+        check(
+            "Tabela-Canário derrota 'eco do turno anterior' quando M1 foi compactada",
+            compactou_eco is True and "T02" in msg_eco,
+            msg_eco,
+        )
 
-        # 5. Garimpador de Lei em `fontes_regras/` sem precisar digitar caminho completo
-        lei_docx = proj / "fontes_regras" / "Lei_500p.docx"
-        blocos_lei = [("Normal", f"Art. {i} Regra administrativa {i}.") for i in range(1, 150)]
-        blocos_lei.insert(90, ("Normal", "Art. 91 Operação congelada após 90 dias de atraso suspende apropriação."))
-        _gravar_openxml_docx(lei_docx, blocos_lei)
-        rec_lei = garimpar_documento_lei(proj, "Lei_500p.docx", "congelada, 90 dias", cfg_t)
-        check("Garimpador `lei` acha arquivo direto em `fontes_regras/` e extrai Art. 91", "Art. 91" in rec_lei, rec_lei)
-
-        # 6. Guardião Runtime bloqueia escrita no drive `I:\` simulado
+        # 7. Guardião Runtime bloqueia escrita no `I:\` simulado
         arq_i = drive_i / "critico.csv"
         arq_i.write_text("SALDO\n500\n", encoding="utf-8")
         _CLIPBOARD_MEMORIA_TESTE = (
@@ -2441,7 +2718,7 @@ def autoteste() -> int:
             "    print('GUARDIAO_OK')\n"
         )
         ret_g = rodada_auto(proj, cfg_t)
-        check("Guardião Runtime bloqueia escrita fora da pasta fixa", "GUARDIAO_OK" in ret_g, ret_g)
+        check("Guardião Runtime protege drive externo contra escrita", "GUARDIAO_OK" in ret_g, ret_g)
 
     _CLIPBOARD_MEMORIA_TESTE = None
     print(f"\nResultado final do autoteste: {'TODOS OK' if falhas == 0 else f'{falhas} FALHA(S)'}")
@@ -2456,6 +2733,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0].lower() == "autoteste":
         return autoteste()
+
     projeto_dir = Path(CONFIG["PROJETO_DIR"]).resolve()
     garantir_estrutura_pastas(projeto_dir)
 
@@ -2467,9 +2745,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             elif modo == "novo":
                 preparar_troca_chat(projeto_dir, CONFIG)
             elif modo == "rodar":
-                alvo = escolher_script_alvo(projeto_dir, CONFIG)
-                if alvo:
-                    res = executar_script(projeto_dir, alvo, CONFIG)
+                res = executar_pipeline_projeto(projeto_dir, CONFIG)
+                if res:
                     ret = formatar_retorno_ponte(projeto_dir, "", res, CONFIG)
                     gerar_pacote_docx(projeto_dir, CONFIG)
                     copiar_clipboard(ret)
@@ -2522,38 +2799,49 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(trecho)
         print("-> Trecho copiado para o Ctrl+V!")
     elif cmd == "dw":
-        if len(args) < 2:
-            print('Uso: python ponte.py dw "dicionario_dw.xlsx" "emprestimo, parcela, raoc"')
-            return 1
-        if len(args) == 2 and str(CONFIG.get("DICIONARIO_DW_PADRAO", "")).strip():
-            res_dw = buscar_no_dicionario_dw(projeto_dir, "", args[1], CONFIG)
-        elif len(args) >= 3:
-            res_dw = buscar_no_dicionario_dw(projeto_dir, args[1], " ".join(args[2:]), CONFIG)
+        # Aceita: `ponte.py dw` (índice), `ponte.py dw "termos"` (auto-descoberta) ou `ponte.py dw "arq" "termos"`
+        if len(args) == 1:
+            res_dw = buscar_no_dicionario_dw(projeto_dir, "", "", CONFIG)
+        elif len(args) == 2:
+            cand = resolver_arquivo_insumo(projeto_dir, args[1])
+            if cand.exists() and cand.is_file():
+                res_dw = buscar_no_dicionario_dw(projeto_dir, args[1], "", CONFIG)
+            else:
+                res_dw = buscar_no_dicionario_dw(projeto_dir, "", args[1], CONFIG)
         else:
-            print('Uso: python ponte.py dw "dicionario_dw.xlsx" "termo1, termo2"')
-            return 1
+            cand = resolver_arquivo_insumo(projeto_dir, args[1])
+            if cand.exists() and cand.is_file():
+                res_dw = buscar_no_dicionario_dw(projeto_dir, args[1], " ".join(args[2:]), CONFIG)
+            else:
+                res_dw = buscar_no_dicionario_dw(projeto_dir, "", " ".join(args[1:]), CONFIG)
         copiar_clipboard(res_dw)
         print(res_dw)
-        print("-> Tabelas candidatas do DW copiadas pro Ctrl+V!")
+        print("-> Resultado do dicionário DW copiado pro Ctrl+V!")
     elif cmd == "raiox":
-        if len(args) < 2:
-            print('Uso: python ponte.py raiox "planilha_ou_pasta"')
-            return 1
-        resumo = executar_raiox_dados(projeto_dir, args[1], CONFIG)
+        caminho_rx = args[1] if len(args) >= 2 else ""
+        resumo = executar_raiox_dados(projeto_dir, caminho_rx, CONFIG)
         copiar_clipboard(resumo)
         print(resumo)
-        print("-> Metadados salvos em CATALOGO_FONTES.md e copiados pro Ctrl+V!")
+        print("-> Raio-X salvo em CATALOGO_FONTES.md e copiado pro Ctrl+V!")
     elif cmd == "lei":
-        if len(args) < 3:
-            print('Uso: python ponte.py lei "lei.pdf_ou_docx" "termo1, termo2"')
+        # Aceita `ponte.py lei "termos"` (auto-descoberta em fontes_regras/) OU `ponte.py lei "arq.pdf" "termos"`
+        if len(args) < 2:
+            print('Uso: python ponte.py lei "termo1, termo2" (lê de fontes_regras/) ou python ponte.py lei "arq.pdf" "termos"')
             return 1
-        recorte = garimpar_documento_lei(projeto_dir, args[1], " ".join(args[2:]), CONFIG)
+        if len(args) == 2:
+            recorte = garimpar_documento_lei(projeto_dir, "", args[1], CONFIG)
+        else:
+            cand = resolver_arquivo_insumo(projeto_dir, args[1])
+            if cand.exists() and cand.is_file():
+                recorte = garimpar_documento_lei(projeto_dir, args[1], " ".join(args[2:]), CONFIG)
+            else:
+                recorte = garimpar_documento_lei(projeto_dir, "", " ".join(args[1:]), CONFIG)
         copiar_clipboard(recorte)
         print(recorte)
-        print("-> Recorte salvo em CATALOGO_FONTES.md e copiado pro Ctrl+V!")
+        print("-> Seções integrais da lei salvas em CATALOGO_FONTES.md e copiadas pro Ctrl+V!")
     else:
         print(f"Comando desconhecido: {cmd}")
-        print("Comandos: novo | watch | auto | dw <arq> <termos> | raiox <arq> | lei <arq> <termos> | trecho <fn> | undo | autoteste")
+        print("Comandos: novo | watch | auto | raiox [arq] | lei [arq] <termos> | dw [arq] [termos] | trecho <fn> | undo | autoteste")
         return 1
     return 0
 

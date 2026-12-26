@@ -1,54 +1,63 @@
-# 02 — Como Funciona o Workflow (Limites Reais do M365 Copilot e Arquitetura)
+# 02 — Como Funciona o Workflow (Licença Real M365 Copilot e Arquitetura do `ponte.py`)
 
-Este documento explica os números reais da sua licença corporativa do Microsoft 365 Copilot, por que o chat resumia e perdia coisas antes, e como cada engrenagem do [`ponte.py`](./ponte.py) resolve isso automaticamente.
+Este guia explica tecnicamente os limites reais da sua licença corporativa do Microsoft 365 Copilot, por que os problemas antigos aconteciam (compactação silenciosa, perda de regras de lei, poluição de DW e atrito na troca de chat) e como cada mecanismo do [`ponte.py`](./ponte.py) resolve isso sem exigir esforço manual seu.
 
 ---
 
 ## 1. A Realidade Técnica da Licença Microsoft 365 Copilot (~R$ 180–190/mês)
 
-Com base na documentação oficial da Microsoft (Microsoft 365 Copilot add-on corporativo, US$ 30/usuário/mês ≈ R$ 180–190/mês):
+A licença corporativa de ~R$ 190/mês é o add-on empresarial **Microsoft 365 Copilot** (US$ 30/usuário/mês, distinto do *Copilot Pro* doméstico de ~R$ 109/mês). Na infraestrutura oficial M365 / Copilot Studio com modelos Anthropic e OpenAI habilitados:
 
 1. **Janelas de Contexto Reais por Modelo no Seletor:**
-   - **Claude Sonnet 5.5 e Claude Opus 5.5:** até **200.000 tokens** por chamada *(Sonnet incluído em uso amplo / fair use; Opus incluído com limite de cota diária/semanal — outro ótimo motivo para usar Opus no planejamento/bugs difíceis e Sonnet na implementação contínua)*.
-   - **GPT-6.2 Sol / GPT-6.1 Sol:** até **272.000 tokens** na faixa padrão *(daí veio a estimativa de ~280K que o modelo citou)*.
-   - **GPT Chat padrão:** **128.000 tokens**.
-   - **Privacidade corporativa:** com Anthropic habilitada como subprocessadora da Microsoft, aplicam-se os termos de *Enterprise Data Protection* da Microsoft (seus dados não treinam modelos).
-2. **Por que o modelo inventa números quando você pergunta "quanto contexto falta"?**
-   - Nenhum modelo vê o próprio contador de tokens. Quem conta os tokens é a camada externa da Microsoft (`Microsoft.Agents.AI.Compaction`). Quando você pergunta no chat, o modelo apenas chuta um número ou diz que não sabe.
-3. **O verdadeiro vilão — Compactação Silenciosa em ~80% da Janela:**
-   - Quando a conversa acumula cerca de **80% da janela (~150.000 a 200.000 tokens)**, o orquestrador do Copilot passa as mensagens antigas (incluindo a sua Mensagem 1!) por um resumidor automático (`IChatReducer`) para liberar espaço.
-   - Esse resumidor genérico guarda só "a ideia geral" e **joga fora nomes exatos de colunas, artigos de lei, decisões finas e códigos antigos**. Era nesse exato momento que o modelo "ficava burro de repente" e pedia códigos que já tinham sido feitos.
-4. **Por que NÃO usar Agente Customizado:**
-   - Agentes declarativos fixam um modelo primário e tiram o seletor livre (`Opus 5.5` vs `Sonnet 5.5` vs `GPT-6.2 Sol`). Usando o **Chat Principal** com o `ponte.py novo` colando o prompt automaticamente na Mensagem 1, você tem o melhor dos dois mundos: zero digitação repetida e liberdade total para escolher o modelo a cada chat.
+   - **Claude Sonnet 5.5 e Claude Opus 5.5:** até **200.000 tokens** por chamada *(Sonnet opera em regime amplo de fair use; Opus possui teto de cota diária/semanal — razão prática para usar Opus em entrevistas `/grill`, interpretação de leis complexas e bugs difíceis, e Sonnet na escrita/refatoração contínua de código)*.
+   - **GPT-6.2 Sol / GPT-6.1 Sol:** até **272.000 tokens** na faixa padrão *(o que explica o número ~280K citado numa das suas conversas)*.
+   - **GPT Chat padrão (`Auto`):** **128.000 tokens**.
+   - **Proteção Corporativa de Dados:** sob os termos corporativos da Microsoft (*Enterprise Data Protection* com Anthropic homologada como subprocessadora), os prompts e dados internos enviados no tenant da empresa **não são usados para treinar modelos**.
+2. **Por que a IA mente ou diz que não sabe quando você pergunta "quantos tokens restam"?**
+   - Nenhum LLM recebe o próprio medidor de tokens do servidor. Quem mede a janela é a camada externa da Microsoft (`Microsoft.Agents.AI.Compaction`). Quando perguntado, um modelo recém-aberto admite que não tem acesso, enquanto numa conversa longa pós-resumo ele chuta um número plausível (alucinação).
+3. **Por que você sentia que o contexto era minúsculo — A Compactação Silenciosa em ~80%:**
+   - Quando a soma do histórico chega perto de **~80% da janela (~160.000 tokens)** — o que acontece em poucas mensagens se você colar um dicionário inteiro do DW ou páginas brutas de lei — o orquestrador da Microsoft roda um resumidor automático em segundo plano (`CompactionStrategy` / `IChatReducer`) que **substitui as mensagens antigas (incluindo a sua Mensagem 1!) por um resumo genérico**.
+   - Esse resumo genérico apaga detalhes cirúrgicos: artigos e exceções da lei, nomes literais de colunas, sinais contábeis e códigos anteriores. O modelo parece "emburecer de repente" porque literalmente perdeu a visão das mensagens originais.
+4. **Por que o Chat Principal vence os Agentes Customizados e o OneDrive:**
+   - **Agentes** travam um único modelo e escondem o seletor `Opus 5.5 / Sonnet 5.5 / GPT-6.2 Sol`. Com `python ponte.py novo` injetando o prompt inicial em 1 segundo no seu `Ctrl+V`, você mantém o seletor 100% livre no Chat Principal sem trabalho repetitivo.
+   - **OneDrive no Copilot** só indexa `.docx`/`.xlsx` via busca semântica fatiada (RAG, que corta linhas e ignora `.py`/`.txt`), e a geração de arquivos para download no chat trunca códigos grandes. Por isso toda leitura pesada e gravação de arquivos ocorre localmente no seu `C:\` via `ponte.py`.
 
 ---
 
-## 2. Como as 6 Engrenagens Automáticas do `ponte.py` Resolvem Tudo
+## 2. As 7 Engrenagens Automáticas do `ponte.py`
 
-### 1) Detector Objetivo de Resumo: Senha-Canário + Hodômetro de 150.000 Tokens
-Como a IA não sabe quando vai ser resumida, invertemos a lógica:
-- **`CANARIO_SESSAO`:** a cada `python ponte.py novo`, a ponte gera uma senha aleatória (ex.: `HOK-472`) na Mensagem 1. A IA é obrigada a devolver `CANARIO: HOK-472` dentro do bloco `# === ESTADO ===` em toda resposta (e proibida de chutar). Assim que o Copilot compacta a Mensagem 1, o código literal some da vista da IA e o `ponte.py` detecta na hora, tocando **3 bips** e avisando para você rodar `python ponte.py novo`.
-- **Hodômetro Local:** o `ponte.py` soma localmente os tokens reais enviados e recebidos na sessão atual (`~48.000 / 150.000 tokens seguros`) e te avisa preventivamente aos 85%, antes mesmo do resumo acontecer.
+### Engrenagem 1 — Tabela-Canário Anti-Eco por Turno (`T01..T40`) + Hodômetro de 160K
+Um único código fixo repetido em toda resposta teria uma falha: mesmo depois de a Mensagem 1 ser compactada, a IA ainda conseguiria copiar o código olhando para a própria resposta imediatamente anterior (`turno N-1`).
+- **Como o `ponte.py` blinda isso:** ao rodar `python ponte.py novo`, ele gera na Mensagem 1 uma **`TABELA_CANARIO_M1` com 40 chaves distintas** (`T01=K9P4 | T02=M3W8 | ... | T40=R7L2`).
+- Na resposta 1 a IA precisa devolver `T01`; na resposta 2 o `RETORNO_PONTE` desafia `T02`; na resposta 3 desafia `T03` — e o prompt proíbe copiar a tabela inteira. A única forma de acertar `T08` no turno 8 é **enxergando literalmente a Mensagem 1 intacta**!
+- No exato turno em que o Copilot compacta a Mensagem 1, a tabela some da vista da IA: ela reporta `COMPACTADO` (ou erra a chave) e o `ponte.py` toca **3 bips graves** alertando na hora para você trocar de chat.
+- Em paralelo, o **Hodômetro Local** soma os bytes/tokens reais trafegados na conversa (`~52.000 / 160.000 tokens seguros`) e emite aviso preventivo aos 85%.
 
-### 2) Orçamento Generoso na Troca de Chat (`35.000 tokens`, sobrando `> 115.000` livres!)
-Antes, 4.500 tokens cortava código útil demais. Calibrado para a janela real de **200K–272K tokens**:
-- `ORCAMENTO_TOKENS_CHAT_NOVO = 35_000` (~140.000 caracteres): carrega o Prompt Inicial + todo o `CONTEXTO_PROJETO.md` + as 2–3 tabelas/leis filtradas do `CATALOGO_FONTES.md` + **até ~3.500 linhas de código Python completo sem cortar nada importante**, deixando ainda mais de **115.000 a 220.000 tokens livres** para uma conversa longa de dezenas de rodadas!
-- E se um dia o projeto passar de 3.500 linhas, o Mapa AST mostra 100% das funções de todos os arquivos e prioriza na íntegra os módulos ativos.
+### Engrenagem 2 — Calibragem Sem Compressão Destrutiva (`55.000 Tokens` na Troca de Chat)
+Como sua janela real é de **200.000 a 272.000 tokens**, comprimir o pacote inicial para 4.500 tokens seria desperdício e causaria perda de contexto importante:
+- `ORCAMENTO_TOKENS_CHAT_NOVO = 55_000` (~220.000 caracteres): carrega o Prompt Inicial + todo o `CONTEXTO_PROJETO.md` + todas as regras/leis integrais e as 2–4 tabelas do `CATALOGO_FONTES.md` + **até ~5.500 linhas de código Python completo**, ainda deixando **105.000 a 215.000 tokens livres** para dezenas de rodadas!
+- Se o projeto crescer além de ~5.500 linhas de código, entram em ação o **Mapa AST Completo** (assinaturas de 100% dos módulos/funções) + o código integral dos módulos ativos (`run.py`, `tests_auto.py` e últimos editados), podendo puxar qualquer função antiga sob demanda com `python ponte.py trecho`.
 
-### 3) Funil do Data Warehouse e Leis (`dw` / `lei` → `# === FONTES_PROJETO ===` → `CATALOGO_FONTES.md`)
-Você tem centenas de tabelas no DW e leis de 500 páginas, mas cada projeto só usa **2 ou 3 tabelas** e ** meia página de lei**:
-- Você pode filtrar localmente com `python ponte.py dw` / `python ponte.py lei` (ou mostrar os metadados na Conversa 1, onde há 200K tokens de sobra).
-- A Regra 3 do prompt faz a IA emitir `# === FONTES_PROJETO ===` contendo **somente o esquema das 2–3 tabelas e regras realmente usadas pelo projeto**.
-- O `ponte.py` intercepta esse bloco, limpa rascunhos exploratórios e grava apenas essas 2–3 tabelas em `CATALOGO_FONTES.md`. Nas conversas seguintes, **zero poluição de tabelas inúteis**.
+### Engrenagem 3 — Persistência Integral de Leis e Descobertas (`lei` sem cortes + `# === CONHECIMENTO_PROJETO ===`)
+Você apontou um problema crítico: achar 1 página importante dentro de uma lei de 500 páginas no meio do chat e depois perder as exceções quando o chat resumia. Agora há duas camadas:
+1. **Extração local sem truncar frases (`python ponte.py lei "termos"`):** varre automaticamente todos os PDFs/DOCX/HTML/TXT em `fontes_regras/` e extrai os blocos relevantes trazendo **`±2` parágrafos completos ao redor de cada ocorrência (até 220 linhas, sem cortar caracteres no meio da frase)**.
+2. **Gravação permanente por tópico (`# === CONHECIMENTO_PROJETO: <slug> ===`):** sempre que a IA descobre ou fecha com você uma interpretação de lei, fórmula de cálculo, regra contábil ou exceção, a Regra 3B obriga a IA a emitir esse bloco **na íntegra (multilinha, com todas as fórmulas e casos de borda)**. O `ponte.py` grava (ou atualiza, se o mesmo `<slug>` evoluir) esse conhecimento permanentemente dentro de `CATALOGO_FONTES.md` — ele nunca mais se perde em trocas de chat!
 
-### 4) Atualização Automática de Memória a Cada Mensagem (`# === ESTADO ===`)
-Toda resposta traz `# === ESTADO ===` no fim. Ao clicar em *Copiar* na resposta do Copilot, o `ponte.py` atualiza `CONTEXTO_PROJETO.md` no disco sozinho (substituindo `Etapa Atual` e `Próximo Passo` e acumulando regras e rotas descartadas sem duplicar). Você nunca edita documento de contexto na mão, e se precisar trocar de chat a qualquer segundo, nada se perde.
+### Engrenagem 4 — Funil Seletivo do Data Warehouse (`dw` → `# === FONTES_PROJETO ===`)
+Para o seu metadado gigante do Data Warehouse (centenas de tabelas, quando o projeto só usa 2 ou 3):
+- `python ponte.py dw "termos"` filtra localmente o arquivo em `dicionario_dw/` (ou `DICIONARIO_DW_PADRAO`), ou você pode explorar tabelas na Conversa 1.
+- Assim que as tabelas do projeto são definidas, a Regra 3A obriga a IA a emitir `# === FONTES_PROJETO ===` contendo **somente o esquema completo das 2 a 4 tabelas realmente utilizadas**.
+- O `ponte.py` substitui a seção de tabelas do `CATALOGO_FONTES.md` por essa seleção limpa e remove rascunhos exploratórios, mantendo todos os próximos chats enxutos e focados.
 
-### 5) Pasta Fixa Assumida por Tudo + Modularização Testada Sozinha (`run.py`)
-- O `ponte.py` cria automaticamente `entrada/`, `fontes_regras/`, `saida/` e `_cache_entrada/` na pasta local do projeto (`C:\`), e o prompt proíbe janelas manuais de seleção de arquivo (`filedialog`).
-- Todo projeto usa `run.py` como ponto único de entrada com **autotestes rápidos embutidos**. Módulos crescem naturalmente até ~450 linhas; se a IA dividir um arquivo grande em dois módulos, o `ponte.py` executa o `run.py` imediatamente e valida automaticamente se todos os imports e cálculos continuam passando, sem exigir revisão manual sua.
+### Engrenagem 5 — Memória Viva Automática a Cada Mensagem (`# === ESTADO ===`)
+Você nunca precisa pedir *"atualize o documento de contexto"* nem copiar e colar nada em arquivo de memória: toda resposta termina com `# === ESTADO ===`, e o `ponte.py watch` atualiza `CONTEXTO_PROJETO.md` sozinho em segundo plano (`Objetivo`, `Etapa Atual`, `Próximo Passo`, `Decisões` e `Rotas Descartadas` deduplicadas).
 
-### 6) Blindagem Tripla do `I:\` e do Seu Código
-- **Guardião Runtime (`sitecustomize.py`):** bloqueia dentro do interpretador Python qualquer escrita, exclusão ou movimentação fora da pasta do projeto no `C:\` (risco zero para o `I:\`).
-- **Snapshot local para Access (`.accdb`):** cópia binária pura para `_cache_entrada/` antes do `pyodbc`, evitando travas `.laccdb` na rede.
-- **Cofre `_ponte/historico/` + `undo`:** backup automático antes de toda mudança e bloqueio prévio de código truncado ou com erro de sintaxe.
+### Engrenagem 6 — Pasta Fixa Auto-Descoberta + Divisão Modular Testada Sozinha (`tests_auto.py` + `run.py`)
+- **Zero seleção manual de arquivos:** `ponte.py` cria e varre sozinho `entrada/` (incluindo `entrada/caminhos_rede.txt` para fontes fixas no `I:\`), `fontes_regras/`, `dicionario_dw/`, `_cache_entrada/` e `saida/`. Todo código Python gerado assume `BASE_DIR = Path(__file__).resolve().parent` sem `filedialog`.
+- **Modularização equilibrada (~400–500 linhas) com teste zero-interação:** para evitar tanto um monolito gigante quanto dezenas de micro-arquivos frágeis, `TETO_LINHAS_ARQUIVO_PY = 450` orienta a divisão natural por responsabilidade (`run.py`, `io_dados.py`, `regras.py`, `relatorio.py`, `tests_auto.py`).
+- **Execução dupla automática:** a cada resposta copiada no `watch`, o `ponte.py` executa **`tests_auto.py` primeiro** (validando instantaneamente imports, contratos entre módulos divididos, sinais e fórmulas com dados sintéticos) e **`run.py` em seguida**, devolvendo os dois resultados prontos no `=== RETORNO_PONTE ===`.
+
+### Engrenagem 7 — Blindagem Tripla de Segurança para o `I:\` e Seus Códigos
+1. **Guardião Runtime (`_ponte/guardiao_runtime/sitecustomize.py`):** injetado via `PYTHONPATH` em toda execução, intercepta `builtins.open`, `os.*` e `shutil.*` dentro do Python e **bloqueia na hora qualquer tentativa de escrita, remoção ou renomeação fora da pasta local do projeto no `C:\`**. Mesmo que a IA errasse um caminho, o `I:\` é fisicamente intocável.
+2. **Bloqueio estático + Snapshot binário para Access:** barra SQL destrutivo (`INSERT/UPDATE/DELETE/DROP/...`) antes de salvar o `.py`, orienta cópia binária pura (`rb`) de `.accdb`/`.mdb` para `_cache_entrada/` antes de abrir com `pyodbc` (`ReadOnly=1`, zero trava `.laccdb` na rede) e mascara senhas automaticamente.
+3. **Validação `ast.parse` + Cofre `_ponte/historico/` (`undo`):** rejeita código truncado ou com erro de sintaxe antes de tocar nos seus arquivos e guarda snapshot completo a cada rodada.

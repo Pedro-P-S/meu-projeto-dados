@@ -1,94 +1,136 @@
 # 01 — Passo a Passo Direto (Manual de Operação Rápido)
 
-Este é o manual direto ("faça isso, não faça aquilo") para o seu setup com **Microsoft 365 Copilot Chat Principal (com seletor livre de modelos: Sonnet 5.5, Opus 5.5, GPT-6.2 Sol) + Python local**.
+Este é o guia operacional direto ("onde criar cada pasta, o que colocar lá dentro, o que digitar e quando trocar de chat") para trabalhar no **Chat Principal do Microsoft 365 Copilot** (com seletor livre entre **Claude Opus 5.5**, **Claude Sonnet 5.5** e **GPT-6.2 Sol**) + **Python local**.
 
 ---
 
-## Respostas Rápidas para Suas Dúvidas
+## Respostas Diretas para Todas as Suas Dúvidas do Dia a Dia
 
 - **Vou usar Agente no Copilot?**
-  **NÃO.** Você vai usar sempre o **Chat Principal do Copilot**, porque só lá o seletor de modelos (`Opus 5.5`, `Sonnet 5.5`, `GPT-6.2 Sol`) fica livre para você escolher.
-- **Preciso ficar copiando e colando arquivo de prompt ao abrir um chat?**
-  **NÃO.** O comando `python ponte.py novo` **já monta a Mensagem 1 inteira no seu `Ctrl+V`** (com o Prompt Inicial + a Senha-Canário + o Contexto atualizado + só as 2–3 tabelas filtradas do projeto + o código atualizado).
-- **Preciso mandar algum prompt nas mensagens seguintes (Mensagem 2, 3, 4...)?**
-  **NÃO.** A partir da Mensagem 2 você só conversa normal ou cola o `=== RETORNO_PONTE ===`.
-- **Onde crio a pasta do projeto? No `C:\`, no `I:\` ou no OneDrive?**
-  Sempre no **disco local `C:\`** (ex.: `C:\Users\SEU_USUARIO\Projetos\nome-do-projeto\`). **Nunca** no `I:\` nem no OneDrive.
-- **O que eu coloco dentro da pasta do projeto ao começar?**
-  **Só 1 arquivo:** o [`ponte.py`](./ponte.py). Na primeira execução ele cria sozinho as subpastas fixas `entrada/`, `fontes_regras/`, `saida/`, `_cache_entrada/` e `_ponte/`, e **todo código Python gerado pela IA já assume essa pasta fixa** (sem nunca abrir janela pedindo para você selecionar arquivo toda vez!).
-- **Como saber quando o Copilot resumiu/compactou a conversa para eu trocar de chat?**
-  A IA não sabe contar os próprios tokens (ela inventa se você perguntar). Por isso, o `ponte.py` usa **duas travas automáticas reais**:
-  1. **Senha-Canário (`CANARIO_SESSAO`):** vai na Mensagem 1 e a IA é obrigada a devolvê-la em toda resposta. No instante em que o Copilot resume a conversa por baixo dos panos, o código some da Mensagem 1 e o `ponte.py` dispara **3 bips + alerta vermelho** avisando para trocar de chat!
-  2. **Hodômetro Real no Terminal:** mostra a cada rodada quanto já foi gasto dos **150.000 tokens seguros** (antes do gatilho de ~80% dos 200.000–272.000 tokens do M365 Copilot).
+  **NÃO.** Use sempre o **Chat Principal do Copilot**, porque Agentes travam o modelo e escondem o seletor. No Chat Principal você escolhe livremente **Opus 5.5** (entrevista `/grill`, arquitetura, leis difíceis), **Sonnet 5.5** (implementação rápida e refatoração) ou **GPT-6.2 Sol** (segunda opinião).
+- **Onde eu crio a pasta do projeto? No `C:\`, no `I:\` ou no OneDrive?**
+  Sempre no **disco local `C:\`** (ex.: `C:\Users\SEU_USUARIO\Projetos\nome-do-projeto\`). **Nunca** crie o projeto dentro do `I:\` nem sincronizado no OneDrive (e nunca peça para o Copilot gravar arquivos no OneDrive).
+- **O que eu preciso colocar dentro da pasta do projeto ao começar?**
+  **Apenas 1 arquivo:** o [`ponte.py`](./ponte.py). Você **não** precisa copiar arquivos `.md` de prompt para lá, porque o prompt completo já está embutido dentro do `ponte.py`.
+- **Preciso ficar selecionando arquivo ou digitando caminho toda vez que rodar algo?**
+  **NÃO.** Na 1ª execução o `ponte.py` cria automaticamente a estrutura fixa do projeto (`entrada/`, `entrada/caminhos_rede.txt`, `fontes_regras/`, `dicionario_dw/`, `saida/`, `_cache_entrada/`). Tanto os comandos do `ponte.py` (`raiox`, `lei`, `dw`) quanto todos os scripts Python gerados pela IA **assumem automaticamente essa pasta fixa** (janelas `filedialog` são proibidas no prompt!).
+- **Tenho que colar algum prompt em toda mensagem (Mensagem 2, 3, 4...)?**
+  **NÃO.** Só na **Mensagem 1** de cada chat (que o comando `python ponte.py novo` já monta inteira no seu `Ctrl+V`). Da Mensagem 2 em diante, você só conversa normal ou cola o `=== RETORNO_PONTE ===`.
+- **Como eu sei a hora exata de trocar de chat se a IA não vê os próprios tokens?**
+  O `ponte.py` monitora por fora com **duas travas automáticas reais**:
+  1. **Tabela-Canário Anti-Eco (`T01..T40`):** na Mensagem 1 vão 40 códigos diferentes (`T01`, `T02`, `T03`...). A cada rodada o `ponte.py` cobra o próximo código inédito (assim a IA é obrigada a ler literalmente a Mensagem 1 e não consegue trapacear copiando da resposta anterior!). No segundo em que o Copilot resume a Mensagem 1 por baixo dos panos, a IA perde o código e o `ponte.py` dispara **3 bips graves + alerta vermelho** mandando trocar de chat.
+  2. **Hodômetro Local de 160.000 Tokens:** soma localmente tudo o que entrou e saiu do chat atual e avisa preventivamente aos 85% (~136K tokens), antes do gatilho de ~80% da janela de 200K–272K tokens.
 
 ---
 
-## Passo 1 — Começando um Projeto Novo do Zero
+## Estrutura Automática da Pasta Fixa do Projeto
 
-1. Crie uma pasta vazia em `C:\Users\SEU_USUARIO\Projetos\nome-do-projeto\` e copie apenas o [`ponte.py`](./ponte.py) para dentro dela.
-2. Abra o **PowerShell** nessa pasta (clique na barra de endereço da pasta no Explorer, digite `powershell` e dê Enter).
-3. *(Opcional)* Se o projeto usa arquivos de regras/leis ou o seu dicionário geral do Data Warehouse, você pode jogá-los dentro da subpasta `fontes_regras/` (ou passar o caminho deles).
-4. Se o projeto usa senha de banco (ex.: Oracle), defina só na memória desta sessão do PowerShell para não precisar redigitar a cada rodada:
+Ao rodar o `ponte.py` pela primeira vez em `C:\Users\SEU_USUARIO\Projetos\meu-projeto\`, ele cria sozinho:
+
+```text
+C:\Users\SEU_USUARIO\Projetos\meu-projeto\
+├── ponte.py                     <-- Único arquivo que você coloca ao criar o projeto!
+├── entrada\
+│   ├── (planilhas/CSVs locais)  <-- Jogue arquivos locais de entrada aqui...
+│   └── caminhos_rede.txt        <-- ...OU cole aqui (1 por linha) os caminhos fixos do I:\!
+├── fontes_regras\               <-- Jogue aqui PDFs/DOCX/TXT de leis e manuais (mesmo de 500 páginas)
+├── dicionario_dw\               <-- Jogue aqui seu Excel/CSV de metadados gerais do Data Warehouse
+├── saida\                       <-- Onde os relatórios finais gerados pelo Python aparecem
+├── _cache_entrada\              <-- Cópias binárias locais automáticas p/ ler Access/Excel do I:\ sem trava
+├── CONTEXTO_PROJETO.md          <-- Memória viva atualizada SOZINHA a cada resposta da IA
+├── CATALOGO_FONTES.md           <-- Guarda SÓ as 2–4 tabelas usadas + regras/leis INTEGRAIS do projeto
+├── run.py                       <-- Ponto único de execução criado pela IA (sem pedir caminhos!)
+└── tests_auto.py                <-- Suíte automática (< 3s) criada pela IA e rodada sozinha pela ponte!
+```
+
+> **Dica para dicionário único do DW:** se você tem 1 arquivo gigante de metadados do DW que serve para *todos* os seus projetos, não precisa nem copiar para cada pasta: basta colocar o caminho dele uma vez em `DICIONARIO_DW_PADRAO` no topo do seu `ponte.py` base (ou jogar na subpasta `dicionario_dw/`).
+
+---
+
+## Passo 1 — Começando um Projeto Novo (2 Minutos)
+
+1. Crie a pasta local `C:\Users\SEU_USUARIO\Projetos\nome-do-projeto\` e coloque o [`ponte.py`](./ponte.py) dentro.
+2. Abra o **PowerShell** nessa pasta (clique na barra de endereço da pasta no Windows Explorer, digite `powershell` e aperte Enter).
+3. *(Se usar arquivos do `I:\`)* Rode `python ponte.py novo` uma vez para ele criar as subpastas e anote os caminhos fixos do `I:\` (1 por linha) dentro de `entrada\caminhos_rede.txt` — ou jogue seus arquivos em `entrada\`, `fontes_regras\` e `dicionario_dw\`.
+4. *(Se usar senha de banco Oracle/DW)* Guarde a senha só na memória desta janela do PowerShell para não redigitar a cada rodada (o `ponte.py` mascara qualquer senha automaticamente antes de ir pro `Ctrl+V`):
    ```powershell
    $s = Read-Host "Senha" -AsSecureString; $env:CONCILIACAO_SENHA = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
    ```
-5. Prepare a Mensagem 1 no seu `Ctrl+V`:
+5. Gere a Mensagem 1 completa direto para a sua área de transferência:
    ```powershell
    python ponte.py novo
    ```
-6. Abra o **Copilot Chat Principal** no navegador, **escolha o modelo no topo** (use **Opus 5.5** para entrevistar/desenhar o início ou **Sonnet 5.5** para já codar), dê **`Ctrl+V`**, escreva o objetivo do projeto na última linha e aperte **Enter**.
+6. Abra o **Chat Principal do Copilot**, selecione **Claude → Opus 5.5** no topo, aperte **`Ctrl+V`**, escreva em 2–5 linhas o objetivo do projeto lá no final e dê **Enter**.
 
 ---
 
-## Passo 2 — Passando Metadados do DW, Planilhas ou Leis de 500 Páginas (Só 1 Vez!)
+## Passo 2 — Alimentando DW Gigante, Planilhas Grandes e Leis de 500 Páginas (Sem Digitar Caminhos!)
 
-Para não poluir os próximos chats com centenas de tabelas do Data Warehouse ou 500 páginas de lei:
+Como tudo está nas subpastas fixas do projeto, você **não precisa passar caminhos de arquivo** e faz isso **apenas 1 vez no projeto**:
 
-- **Seu Dicionário Gigante do Data Warehouse (centenas de tabelas → guardar só as 2 ou 3 usadas):**
-  - *Opção A (filtrar localmente por palavra-chave):*
-    ```powershell
-    python ponte.py dw "C:\caminho\dicionario_dw.xlsx" "emprestimo, parcela, raoc"
-    ```
-    Cole (`Ctrl+V`) no chat.
-  - *Opção B (anexar/colar na Conversa 1):* como a Conversa 1 tem 200K+ tokens livres, você pode mostrar o metadado na Conversa 1; a Regra 3 do prompt obriga a IA a emitir `# === FONTES_PROJETO ===` contendo **apenas as 2 ou 3 tabelas e colunas realmente usadas**. O `ponte.py` grava só essas 2–3 tabelas em `CATALOGO_FONTES.md`, e nas próximas conversas **nunca mais entra o resto do DW**!
-- **Planilha Excel / CSV grande no `I:\` ou `entrada/`:**
+### A) Seu Metadado Gigante do Data Warehouse (Centenas de Tabelas → Guardar Só 2 a 4!)
+- No PowerShell, filtre pelas palavras do assunto (ele acha sozinho o arquivo dentro de `dicionario_dw/`):
   ```powershell
-  python ponte.py raiox "I:\pasta\planilha.xlsx"
+  python ponte.py dw "emprestimo, parcela, liquidacao"
   ```
-  Extrai só cabeçalhos/tipos/2 exemplos (100% read-only) pro `Ctrl+V` e salva em `CATALOGO_FONTES.md`.
-- **Lei / Resolução / Manual de 500 páginas (`.pdf`, `.docx`, `.html`, `.txt`):**
+  *(Se quiser ver primeiro só a lista enxuta de todas as tabelas disponíveis, rode apenas `python ponte.py dw`).*
+- Dê **`Ctrl+V`** no chat.
+- **O pulo do gato automático:** mesmo que você mostre 20 tabelas candidatas na Conversa 1 (onde sobram 200K tokens), a Regra 3 obriga a IA a devolver um bloco `# === FONTES_PROJETO ===` contendo **somente as 2 a 4 tabelas e colunas realmente escolhidas para o projeto**. O `ponte.py` salva apenas essas 2–4 tabelas em `CATALOGO_FONTES.md` e descarta os rascunhos — **nas conversas seguintes, zero poluição de tabelas inúteis!**
+
+### B) Planilhas Excel / CSVs Grandes (`entrada/` ou `entrada/caminhos_rede.txt`)
+- Rode sem precisar passar caminho:
   ```powershell
-  python ponte.py lei "Resolucao_4966.pdf" "atraso, 90 dias, RAOC"
+  python ponte.py raiox
   ```
-  *(Se o arquivo estiver em `fontes_regras/`, basta o nome!)* Recorta só os artigos relevantes (~50 linhas) pro `Ctrl+V` e salva em `CATALOGO_FONTES.md`.
+- Ele varre em modo **100% somente-leitura** tudo o que estiver em `entrada/` e listado em `entrada/caminhos_rede.txt`, extrai abas, tipos, `% nulos`, `min/max`, cardinalidade e 5 linhas reais de amostra, copia pro `Ctrl+V` e grava em `CATALOGO_FONTES.md`. Dê **`Ctrl+V`** no chat.
+
+### C) Leis, Resoluções e Normativos de até 500 Páginas (`fontes_regras/`)
+- Jogue o `.pdf`, `.docx`, `.html` ou `.txt` da lei em `fontes_regras/` e rode só com os termos que procura:
+  ```powershell
+  python ponte.py lei "atraso, 90 dias, congelamento, POS"
+  ```
+- Ele lê as 500 páginas localmente e recorta **parágrafos completos ao redor dos artigos encontrados (`±2` parágrafos inteiros, até 220 linhas, sem cortar nenhuma frase ou exceção no meio!)** direto para o seu `Ctrl+V`.
+- E assim que a IA interpretar a regra/fórmula com você no chat, ela emite `# === CONHECIMENTO_PROJETO: nome_da_regra ===` com a **regra e exceções na íntegra**, que o `ponte.py` grava permanentemente em `CATALOGO_FONTES.md` para nunca mais se perder em nenhum resumo ou troca de chat!
 
 ---
 
-## Passo 3 — O Loop Automático Durante a Conversa
+## Passo 3 — O Loop Automático de Desenvolvimento e Teste (`watch`)
 
-Deixe rodando no PowerShell:
+Deixe ligado no PowerShell:
 ```powershell
 python ponte.py watch
 ```
-*(Ou use `F5` na aba do `ponte.py` no Spyder).*
+*(Se preferir pelo Spyder, basta deixar `ponte.py` aberto e apertar `F5`).*
 
-A cada resposta da IA no Copilot:
-1. Clique no botão **Copiar** da resposta da IA.
-2. Em ~2 segundos você ouve **1 bip** e depois **2 bips**: o `ponte.py` salvou backup, aplicou os arquivos/patches, atualizou `CONTEXTO_PROJETO.md` sozinho, conferiu a Senha-Canário, rodou `run.py` (com autotestes e bloqueio anti-escrita no `I:\`) e colocou o resultado no seu `Ctrl+V`.
-3. No Copilot, dê **`Ctrl+V` + Enter**.
+O seu trabalho em cada rodada resume-se a **2 cliques**:
+1. Quando a IA terminar de responder no Copilot, clique no ícone **Copiar** da resposta dela.
+2. Em 1 a 3 segundos você ouve **1 bip agudo** (recebeu) e depois **2 bips rápidos** (terminou):
+   - O `ponte.py` conferiu o código inédito da **Tabela-Canário (`T01`, `T02`...)**;
+   - Fez backup completo em `_ponte/historico/`;
+   - Aplicou os blocos `# === ARQUIVO:` / `# === PATCH:` (validando sintaxe antes de gravar);
+   - Gravou sozinho `# === ESTADO ===`, `# === FONTES_PROJETO ===` e `# === CONHECIMENTO_PROJETO ===` no disco;
+   - Rodou **automaticamente** `tests_auto.py` (testando contratos, fórmulas e divisões de módulos `.py` com zero interação sua!) e em seguida `run.py` (sob o Guardião Runtime que bloqueia escrita fora da pasta do projeto);
+   - Já colocou o `=== RETORNO_PONTE ===` (com o próximo desafio `Txx` + hodômetro + saída dos testes e da execução) no seu `Ctrl+V`!
+3. Volte na janela do Copilot e aperte **`Ctrl+V` + Enter**.
+
+*(Se alguma mudança da IA quebrar algo e você quiser voltar exatamente como estava na rodada anterior em 1 segundo: rode `python ponte.py undo`).*
 
 ---
 
-## Passo 4 — Trocando de Chat (Quando o Canário/Hodômetro Avisar ou no Dia Seguinte)
+## Passo 4 — Trocando de Chat Sem Perder Absolutamento Nada (`novo`)
 
-Tocou **3 bips graves** (`🔴 ALERTA: O COPILOT COMPACTOU`), o hodômetro passou de ~85% (`~127.000 tokens`), ou você quer trocar entre **Opus 5.5** e **Sonnet 5.5** num chat limpo?
+Quando você deve trocar de chat?
+- Se ouvir **3 bips graves** (`🔴 ALERTA: O COPILOT COMPACTOU / RESUMIU A CONVERSA!`);
+- Se o Hodômetro no terminal avisar **`🟠 ATENÇÃO PREVENTIVA`** (> 85% dos 160.000 tokens seguros);
+- Ou sempre que quiser alternar de **Opus 5.5** (planejamento) para **Sonnet 5.5** (codificação rápida) ou retomar o projeto no dia seguinte.
 
-1. No PowerShell, aperte `Ctrl+C` para pausar o `watch` (vai pro menu) ou rode:
+**O que fazer (leva 10 segundos):**
+1. No PowerShell, aperte `Ctrl+C` para pausar o `watch` e rode:
    ```powershell
    python ponte.py novo
    python ponte.py watch
    ```
-2. No navegador, clique em **Novo Chat** no Copilot Principal e **selecione o modelo desejado no topo**.
-3. Dê **`Ctrl+V`** (ele já cola o Prompt Inicial + novo Canário + `CONTEXTO_PROJETO.md` + só as 2–3 tabelas/leis do `CATALOGO_FONTES.md` + até ~35.000 tokens do seu código atualizado!), escreva 1 linha e dê **Enter**.
+2. No navegador, clique em **Novo Chat** no Copilot Principal e **escolha o modelo no seletor do topo**.
+3. Aperte **`Ctrl+V`** (ele cola até **55.000 tokens** estruturados: Prompt Inicial + nova Tabela-Canário `T01..T40` + `CONTEXTO_PROJETO.md` atualizado + só as 2–4 tabelas do DW + todas as leis/regras integrais salvas em `CONHECIMENTO_PROJETO` + seu código Python completo atualizado!), escreva 1 linha (`"Continue do próximo passo"`) e dê **Enter**.
 
-Zero perda, zero reimportar DW ou lei de 500 páginas, e sobram mais de **115.000 a 220.000 tokens livres** para trabalhar!
+Sobram mais de **105.000 a 215.000 tokens limpos** no chat novo, sem nunca reimportar planilha gigante, DW inteiro ou PDF de 500 páginas.
